@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-22
+
+A security and bug-fix release. Four behavior changes are marked under Security. The one most likely to need something from you: a local page that loads files from outside its own folder now has them blocked. Pass `--root` (in the GitHub Action, `root`) to widen the folder.
+
 ### Added
 
 - GitHub Action: a new optional `root` input, forwarded as `--root` to the accessibility and runtime-UX audits, so a page that loads stylesheets from outside its own folder can be audited.
@@ -172,7 +176,8 @@ atelier 1.0 is the first release you can install straight from the marketplace a
 - Dependency pins deviate from the original spec: `vitest` `2.2.0` → `3.1.2` (major), `sharp` `0.34.1` → `0.34.5`, `playwright` `1.52.0` → `1.51.1`, `@axe-core/playwright` `4.10.2` → `4.10.1`. All substitutions are exact pins. Vitest 3 is API-compatible with the plan's usage (`defineConfig`, `test.include`, `coverage.provider: 'v8'`, `coverage.thresholds`).
 - `svgo` dependency from the original spec was dropped — sharp's SVG rasterization is sufficient for Phase 1.
 
-[Unreleased]: https://github.com/EthanY33/atelier/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/EthanY33/atelier/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/EthanY33/atelier/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/EthanY33/atelier/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/EthanY33/atelier/compare/v0.2.1...v1.0.0
 [0.2.1]: https://github.com/EthanY33/atelier/compare/v0.2.0...v0.2.1
