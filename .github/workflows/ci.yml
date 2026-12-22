@@ -51,8 +51,9 @@ jobs:
       - name: Install Playwright Chromium
         run: npm run setup:browsers -- --with-deps
 
-      - name: Run tests with coverage
-        run: npm run test:coverage
+      - name: Run scripts/check.sh
+        run: bash scripts/check.sh
+        shell: bash
 
       - name: Upload coverage
         if: runner.os == 'Linux' && matrix.node == '22'
@@ -239,3 +240,17 @@ jobs:
           major="$(node -p 'process.versions.node.split(".")[0]')"
           echo "node $(node -v) after the action; expected major $EXPECT"
           test "$major" = "$EXPECT"
+
+  # The job the branch rules require. A skipped job counts as passed, so this one
+  # always runs, and it fails unless every job above passed.
+  check:
+    needs: [test, validate, plugin-install, action]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - run: |
+          echo "$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}

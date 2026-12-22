@@ -132,4 +132,14 @@ describe('workflow wiring', () => {
     expect(calls.length).toBeGreaterThan(0);
     for (const spec of calls) expect(spec).toMatch(/^(@[^/@]+\/)?[^@\s]+@\d+\.\d+\.\d+$/);
   });
+
+  // The branch rule requires only `check`, so a job it does not wait for could
+  // fail without stopping a merge.
+  it('the ci check job waits for every other job and is never skipped', () => {
+    const ci = read('.github/workflows/ci.yml');
+    const jobs = [...ci.slice(ci.indexOf('\njobs:')).matchAll(/^ {2}([\w-]+):$/gm)].map((m) => m[1]);
+    const check = ci.slice(ci.indexOf('\n  check:'));
+    expect(check.match(/needs: \[(.*)\]/)[1].split(', ')).toEqual(jobs.filter((j) => j !== 'check'));
+    expect(check).toMatch(/^ {4}if: always\(\)$/m);
+  });
 });
