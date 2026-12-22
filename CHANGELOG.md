@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update vitest and `@vitest/coverage-v8` from 5.0.1 to 5.1.1 (development only, nothing ships), which resolves a patched vite and `@vitest/mocker`.
 - Upgrade sharp from 0.35.4 to 0.35.5 to include the patched librsvg dependency (GHSA-wq5f-xc86-pv6w).
 - Update source-map-js from 1.2.1 to 1.2.2 in the runtime and development lockfiles to fix indexed source-map denial of service (GHSA-68fv-2mgg-jv7q).
+- Upgrade parse5 from 8.0.1 to 8.1.1 (GHSA-wp8c-jm64-5g84, denial of service through incorrect low-surrogate pairing) and update semver from 7.8.5 to 7.8.6 in the plugin lockfile (GHSA-rfgr-cjwv-66j6, ReDoS in range parsing, reached through sharp). `npm audit --omit=dev` in `plugins/atelier` reports no vulnerabilities again. parse5 also moves its own `entities` dependency to 9.0.0.
 
 ### Fixed
 
