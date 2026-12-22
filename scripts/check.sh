@@ -28,14 +28,15 @@ dependencies() {
 have() { command -v "$1" > /dev/null; }
 
 # A cloud VM has no ffmpeg, but there we're root. Anywhere else it's yours to install.
+# Only a cloud session unzips Chromium below, and CI's Windows has no unzip.
 ffmpeg_tools() {
-  have ffmpeg && have ffprobe && have unzip && return
+  have ffmpeg && have ffprobe && { have unzip || [ "$CLAUDE_CODE_REMOTE" != true ]; } && return
   if [ "$(id -u)" = 0 ] && have apt-get; then
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg unzip > /dev/null
     return
   fi
-  echo "ffmpeg, ffprobe or unzip is not on PATH. Install it, then run this again."
+  echo "ffmpeg or ffprobe is not on PATH. Install it, then run this again."
   return 1
 }
 
