@@ -1,0 +1,21 @@
+# The files that decide what passes, and what a tag publishes.
+/.github/                                              @EthanY33
+/.claude/                                              @EthanY33
+/scripts/                                              @EthanY33
+/tests/                                                @EthanY33
+/package.json                                          @EthanY33
+/vitest.config.mjs                                     @EthanY33
+/REVIEW.md                                             @EthanY33
+
+# Risky paths. The action runs in other people's workflows, and these files
+# decide what an installed plugin downloads.
+/action.yml                                            @EthanY33
+/.claude-plugin/                                       @EthanY33
+/plugins/atelier/.claude-plugin/                       @EthanY33
+/plugins/atelier/package.json                          @EthanY33
+/plugins/atelier/package-lock.json                     @EthanY33
+
+# These start processes, or keep an audited page away from local files and the network.
+/plugins/atelier/lib/                                  @EthanY33
+/plugins/atelier/skills/html-to-video/local-files.mjs  @EthanY33
+/plugins/atelier/skills/runtime-ux-audit/dynamic/      @EthanY33
