@@ -34,6 +34,7 @@ import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { ensureFfmpeg, formatError, launchChromium } from '../../lib/preflight.mjs';
 import { isMain } from '../../lib/cli.mjs';
+import { takeScreenshot } from '../../lib/screenshot.mjs';
 import { localFileScope, restrictLocalFiles } from './local-files.mjs';
 
 // Kept for callers of the v0.2 API, which exported its own PATH walker.
@@ -485,7 +486,7 @@ async function captureFrames(page, { fps, totalFrames, signal }, frameDir, padWi
       now = t;
     }
     await stepAllFrames(page, t);
-    await page.screenshot({ path: join(frameDir, `frame-${String(i).padStart(padWidth, '0')}.png`), type: 'png' });
+    await takeScreenshot(page, { path: join(frameDir, `frame-${String(i).padStart(padWidth, '0')}.png`), type: 'png' });
   }
 }
 

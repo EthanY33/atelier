@@ -15,6 +15,7 @@ import sharp from 'sharp';
 import { formatError, launchChromium } from '../../lib/preflight.mjs';
 import { isMain } from '../../lib/cli.mjs';
 import { isNetworkPath, readJsonFile, readTextFile, resolveBrandPath } from '../../lib/io.mjs';
+import { takeScreenshot } from '../../lib/screenshot.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_PATH = join(__dirname, 'template.html');
@@ -463,7 +464,7 @@ async function renderCard(context, prepared, page, outPath, warn) {
         warn(`font "${name}" is not installed on this machine and no font file was given, so the card uses a fallback font. Pass a font file (--font-display/--font-body, or the fonts option).`);
       }
     }
-    const buf = await browserPage.screenshot({ clip: { x: 0, y: 0, width: WIDTH, height: HEIGHT } });
+    const buf = await takeScreenshot(browserPage, { clip: { x: 0, y: 0, width: WIDTH, height: HEIGHT } });
     await sharp(buf).png({ compressionLevel: 9 }).toFile(outPath);
   } finally {
     await browserPage.close();
