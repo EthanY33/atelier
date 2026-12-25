@@ -327,6 +327,13 @@
       "reason": "requires-http"
     },
     {
+      "id": "atelier/runtime-ux/motion-persists-under-reduced-motion",
+      "area": "transitions",
+      "severity": "moderate",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
       "id": "atelier/runtime-ux/no-beforeunload-always-attached",
       "area": "transitions",
       "severity": "serious",

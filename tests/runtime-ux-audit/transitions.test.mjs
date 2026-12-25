@@ -26,25 +26,26 @@ const snippets = (res) => res.nodes.map((n) => n.snippet);
 // ---------------------------------------------------------------------------
 
 describe('transitions registry', () => {
-  it('ships the eleven designed rules, all in the transitions area', () => {
+  it('ships twelve rules, all in the transitions area', () => {
     expect(Object.keys(R).sort()).toEqual([
       'analytics-without-prerender-guard', 'bfcache-not-restored', 'cache-control-no-store-on-html',
-      'no-beforeunload-always-attached', 'no-unload-handler', 'speculation-rules-csp-gap',
-      'speculation-rules-immediate-abuse', 'vta-duplicate-names', 'vta-no-feature-check',
-      'vta-no-reduced-motion-guard', 'vta-root-transformed',
+      'motion-persists-under-reduced-motion', 'no-beforeunload-always-attached', 'no-unload-handler',
+      'speculation-rules-csp-gap', 'speculation-rules-immediate-abuse', 'vta-duplicate-names',
+      'vta-no-feature-check', 'vta-no-reduced-motion-guard', 'vta-root-transformed',
     ]);
     for (const r of rules) {
       expect(r.area).toBe('transitions');
       expectAsciiNoDash(r.description, r.id);
+      expect(r.description.length, r.id).toBeLessThan(200);
     }
+    // The rule added after the design has no headline group.
     const headline = HEADLINES.transitions.flatMap((h) => h.ruleIds);
-    expect([...headline].sort()).toEqual(rules.map((r) => r.id).sort());
+    expect([...headline, R['motion-persists-under-reduced-motion'].id].sort()).toEqual(rules.map((r) => r.id).sort());
   });
 
   it('marks the dynamic and http-only rules', () => {
-    expect(R['bfcache-not-restored'].phase).toBe('dynamic');
+    expect(rules.filter((r) => r.phase === 'dynamic').map((r) => r.id).sort()).toEqual([R['bfcache-not-restored'].id, R['motion-persists-under-reduced-motion'].id]);
     expect(R['cache-control-no-store-on-html'].requires).toEqual(['http']);
-    expect(rules.filter((r) => r.phase === 'dynamic').length).toBe(1);
   });
 });
 
@@ -269,6 +270,42 @@ describe('bfcache-not-restored', () => {
 
   it('is skipped by the static pass', async () => {
     expect(await check('bfcache-not-restored', page('<p>x</p>'))).toMatchObject({ status: 'skipped', reason: 'dynamic-only' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe('motion-persists-under-reduced-motion', () => {
+  const ID = 'motion-persists-under-reduced-motion';
+  const facts = (motion) => ({ ...readFixtureJson('transitions/facts/restored.json'), motion });
+
+  it('says what moves, for how long, and what stops each kind of animation', async () => {
+    const res = await check(ID, page('<p>x</p>'), { dynamic: readFixtureJson('transitions/facts/masked.json') });
+    expect(res).toMatchObject({ status: 'failed', incomplete: [] });
+    const card = (n) => `body > main > ul.products > li.card:nth-of-type(${n})`;
+    expect(res.nodes.map((n) => [n.selector, n.snippet, n.message])).toEqual([
+      ['body > main > section.hero > h1', 'animation: float 3000ms infinite',
+        'It still moves under prefers-reduced-motion: reduce (animation "float", 3000 ms, endless); stop it there (animation: none), or fade it instead.'],
+      ['body > main > aside.promo', '::before animation: slide-in 400ms',
+        'Its ::before still moves under prefers-reduced-motion: reduce (animation "slide-in", 400 ms); stop it there (animation: none), or fade it instead.'],
+      [card(1), 'transition: transform 600ms',
+        'It still moves under prefers-reduced-motion: reduce (transition on transform, 600 ms); stop it there (transition: none), or fade it instead.'],
+      [card(2), 'element.animate(): margin-top 800ms',
+        "It still moves under prefers-reduced-motion: reduce (element.animate() on margin-top, 800 ms); check matchMedia('(prefers-reduced-motion: reduce)') before starting it."],
+    ]);
+    expect(res.nodes.map((n) => n.data)).toEqual([
+      { durationMs: 3000, infinite: true, kind: 'animation', name: 'float' },
+      { durationMs: 400, infinite: false, kind: 'animation', name: 'slide-in', pseudoElement: '::before' },
+      { durationMs: 600, infinite: false, kind: 'transition', name: 'transform' },
+      { durationMs: 800, infinite: false, kind: 'script', name: 'margin-top' },
+    ]);
+  });
+
+  it('passes a page on which nothing moves, and does not apply without a measurement', async () => {
+    expect((await check(ID, page('<p>x</p>'), { dynamic: facts({ animations: [] }) })).status).toBe('passed');
+    for (const motion of [null, undefined]) {
+      expect(await check(ID, page('<p>x</p>'), { dynamic: facts(motion) })).toMatchObject({ status: 'notApplicable', reason: expect.stringContaining('did not run') });
+    }
   });
 });
 

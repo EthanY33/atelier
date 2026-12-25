@@ -60,8 +60,8 @@ const DESIGN_HEADLINES = {
 const NO_HEADLINE = [
   'anchor-name-no-supports', 'carousel-no-scroll-snap', 'fixed-max-height-no-overflow', 'focus-obscured-by-fixed-element',
   'framework-hydration-on-static-page', 'hover-only-affordance', 'inp-estimate-over-budget', 'missing-content-visibility',
-  'modal-no-overscroll-behavior', 'no-visible-focus-indicator', 'reflow-horizontal-scroll-at-320', 'stale-inset-area',
-  'text-spacing-clips-content', 'webkit-overflow-scrolling-touch',
+  'modal-no-overscroll-behavior', 'motion-persists-under-reduced-motion', 'no-visible-focus-indicator', 'reflow-horizontal-scroll-at-320',
+  'stale-inset-area', 'text-spacing-clips-content', 'webkit-overflow-scrolling-touch',
 ];
 
 const DEFERRED = [
@@ -71,15 +71,15 @@ const DEFERRED = [
 ];
 const ADDED = [
   'no-sync-xhr', 'viewport-meta-missing', 'reflow-horizontal-scroll-at-320', 'text-spacing-clips-content',
-  'focus-obscured-by-fixed-element', 'no-visible-focus-indicator',
+  'focus-obscured-by-fixed-element', 'no-visible-focus-indicator', 'motion-persists-under-reduced-motion',
 ];
 
 describe('rule registry', () => {
-  it('ships 69 rules with unique ids: 11 transitions, 13 inp, 26 panels, 19 mobile', () => {
+  it('ships 70 rules with unique ids: 12 transitions, 13 inp, 26 panels, 19 mobile', () => {
     const ids = RULES.map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.length).toBe(69);
-    expect(AREAS.map((a) => RULES.filter((r) => r.area === a).length)).toEqual([11, 13, 26, 19]);
+    expect(ids.length).toBe(70);
+    expect(AREAS.map((a) => RULES.filter((r) => r.area === a).length)).toEqual([12, 13, 26, 19]);
   });
 
   it('keeps the deferred rules out and ships the added ones', () => {
@@ -111,6 +111,7 @@ describe('data-atelier-ignore on a runtime finding', () => {
     ['text-spacing-clips-content', 'mobile/facts/layout.json', (facts) => facts.textSpacing.clipped[0]],
     ['focus-obscured-by-fixed-element', 'panels/facts/keyboard.json', (facts) => facts.keyboard.obscured[0]],
     ['no-visible-focus-indicator', 'panels/facts/keyboard.json', (facts) => facts.keyboard.noIndicator[0]],
+    ['motion-persists-under-reduced-motion', 'transitions/facts/masked.json', (facts) => facts.motion.animations[0]],
   ];
 
   it.each(REPORTED)('leaves the element out of %s', async (id, fixture, elementIn) => {

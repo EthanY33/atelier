@@ -4,7 +4,7 @@
  *
  * Static pass: parses HTML, CSS and JS, never executes page code, never loads
  * Playwright. --dynamic adds a Chromium pass (INP estimate, bfcache, dialog
- * focus, tap targets, reflow, text spacing, keyboard focus).
+ * focus, tap targets, reflow, text spacing, keyboard focus, reduced motion).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';

@@ -1,12 +1,13 @@
 /**
  * Probes for the dynamic pass: interactions (INP and LoAF), dialog focus,
- * bfcache, reflow, text spacing and keyboard focus, plus the sanitizers that
- * turn page-supplied data into DynamicFacts.
+ * bfcache, reflow, text spacing, keyboard focus and reduced motion, plus the
+ * sanitizers that turn page-supplied data into DynamicFacts.
  *
  * Everything read back from the page is untrusted: page code runs in the same
  * realm as the init scripts, so every value is type-checked, capped and
  * rounded here before it reaches the rules.
  */
+import { fileURLToPath } from 'node:url';
 import { summarizeInteractions } from './inp.mjs';
 
 export const DEVICE = 'Pixel 7';
@@ -40,6 +41,9 @@ const REFLOW_VIEWPORT = Object.freeze({ width: 320, height: 256 });
 const MAX_LISTED = 200;
 const SETTLE_POLL_MS = 100;
 const SETTLE_POLLS = 10;
+const MOTION_JS = fileURLToPath(new URL('./browser/motion.js', import.meta.url));
+const MOTION_KINDS = new Set(['animation', 'transition', 'script']);
+const MOTION_SCREENS = 10;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const arr = (v) => (Array.isArray(v) ? v : []);
@@ -161,6 +165,22 @@ export function cleanKeyboard(raw) {
   };
 }
 
+/** Validate the object window.__atelierMotion.results() returned. */
+export function cleanMotion(raw) {
+  if (!isObj(raw)) throw new Error('the motion probe returned no data');
+  return {
+    animations: arr(raw.animations).filter(isObj).slice(0, MAX_LISTED).map((a) => ({
+      selector: str(a.selector) ?? '',
+      pseudoElement: str(a.pseudoElement, 60),
+      kind: MOTION_KINDS.has(a.kind) ? a.kind : 'script',
+      name: str(a.name, 60) ?? '',
+      durationMs: px(a.duration),
+      infinite: a.infinite === true,
+      ...marks(a),
+    })),
+  };
+}
+
 /** Validated Event Timing entries (unrounded, for summarizeInteractions). */
 export function cleanEntries(events, max = MAX_ENTRIES) {
   const out = [];
@@ -266,6 +286,47 @@ export async function freshLoad(page, url) {
   await load().catch((err) => {
     if (!WENT_AWAY.test(err.message)) throw err;
     return load();
+  });
+}
+
+/** Give content that scripts add after the load event time to arrive; some pages never go idle. */
+export const networkIdle = (page) => page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+
+/** The document that a probe worked on is gone. */
+class NavigatedError extends Error {}
+
+/**
+ * Call the page side of a probe, the object window[api], one function at a
+ * time. The document can go away under a call, or another one can be there
+ * already: a new load, or an error page. Each answers null then, because its
+ * start() was not called, and so does start() while the document is loading.
+ */
+const pageSide = (page, api, probe) => async (name) => {
+  const value = await page.evaluate(([key, fn]) => (window[key] ? window[key][fn]() : null), [api, name]).catch((err) => {
+    if (/context was destroyed/.test(err.message)) return null;
+    throw err;
+  });
+  if (value === null) throw new NavigatedError(`the page navigated while the ${probe} probe ran, so its result was dropped`);
+  return value;
+};
+
+/**
+ * Run a probe on the document that is there. Some pages load themselves again
+ * when the window or a setting changes, or on a first visit once a service
+ * worker takes over: then once more, on the new document, unless that is
+ * another page or the server answered with an error.
+ */
+async function onOneDocument(page, run) {
+  const address = () => page.url().split('#')[0];
+  const own = address();
+  return run().catch(async (err) => {
+    if (!(err instanceof NavigatedError)) throw err;
+    // Not waitForLoadState('load'): this early it still answers for the document that is gone.
+    await page.waitForFunction(() => document.readyState === 'complete').catch(() => { throw err; });
+    await networkIdle(page);
+    const status = await page.evaluate(() => performance.getEntriesByType('navigation')[0].responseStatus).catch(() => { throw err; });
+    if (address() !== own || status >= 400) throw err;
+    return run();
   });
 }
 
@@ -532,12 +593,11 @@ export async function probeBfcache(page, targetUrl, { limits }) {
  * two reads in a row agree. A page that is too wide gets the whole second, as
  * many scripts answer a resize only after a pause.
  */
-async function settleLayout(page) {
-  const read = () => page.evaluate(() => window.__atelierLayout.overflow());
-  let last = await read();
+async function settleLayout(page, call) {
+  let last = await call('overflow');
   for (let i = 0; i < SETTLE_POLLS; i++) {
     await page.waitForTimeout(SETTLE_POLL_MS);
-    const now = await read();
+    const now = await call('overflow');
     if (now === last && now <= 1) return;
     last = now;
   }
@@ -551,10 +611,14 @@ async function settleLayout(page) {
  */
 export async function probeReflow(page) {
   const normal = page.viewportSize();
+  const call = pageSide(page, '__atelierLayout', 'reflow');
   try {
-    await page.setViewportSize(REFLOW_VIEWPORT);
-    await settleLayout(page);
-    return cleanReflow(await page.evaluate(() => window.__atelierLayout.reflow()));
+    return cleanReflow(await onOneDocument(page, async () => {
+      await call('start');
+      await page.setViewportSize(REFLOW_VIEWPORT);
+      await settleLayout(page, call);
+      return call('reflow');
+    }));
   } finally {
     await page.setViewportSize(normal);
   }
@@ -566,7 +630,11 @@ export async function probeReflow(page) {
  * @param {import('playwright').Page} page - already on the target, at its normal viewport
  */
 export async function probeTextSpacing(page) {
-  return cleanTextSpacing(await page.evaluate(() => window.__atelierLayout.spacing()));
+  const call = pageSide(page, '__atelierLayout', 'text-spacing');
+  return cleanTextSpacing(await onOneDocument(page, async () => {
+    await call('start');
+    return call('spacing');
+  }));
 }
 
 /**
@@ -579,24 +647,56 @@ export async function probeTextSpacing(page) {
  * @param {number} maxTabs
  */
 export async function probeKeyboard(page, maxTabs) {
-  const call = async (name) => {
-    // The document can go away under the call, or another one can be there already: a new load, or an error page.
-    const value = await page.evaluate((fn) => (window.__atelierKeyboard ? window.__atelierKeyboard[fn]() : null), name).catch((err) => {
-      if (/context was destroyed/.test(err.message)) return null;
-      throw err;
-    });
-    if (value === null) throw new Error('the page navigated while the keyboard probe ran, so its result was dropped');
-    return value;
-  };
+  const call = pageSide(page, '__atelierKeyboard', 'keyboard');
   const press = async (key) => {
     // After the last control the browser window takes focus, and now and then it hands it straight back.
     await page.bringToFront();
     await page.keyboard.press(key);
     return call('visit');
   };
-  await call('start');
-  let presses = 0;
-  for (let back = false; !back && presses < maxTabs; presses++) back = await press('Tab');
-  for (let i = 0; i < presses; i++) await press('Shift+Tab');
-  return cleanKeyboard(await call('results'));
+  return cleanKeyboard(await onOneDocument(page, async () => {
+    await call('start');
+    let presses = 0;
+    for (let back = false; !back && presses < maxTabs; presses++) back = await press('Tab');
+    for (let i = 0; i < presses; i++) await press('Shift+Tab');
+    return call('results');
+  }));
+}
+
+/**
+ * Reduced-motion probe: load the page with prefers-reduced-motion: reduce and
+ * scroll down at most ten screens, so that what a page reveals on the way
+ * starts. motion.js, which only this load gets, lists what moves meanwhile.
+ * The scrolling stops at motionTimeoutMs; what was found by then counts. The
+ * page has its normal setting back afterwards, also after a failure. Returns
+ * DynamicFacts.motion.
+ * @param {import('playwright').Page} page
+ * @param {string} targetUrl
+ * @param {{ limits: object, errors: object[], scrub?: (s: string) => string, onTarget?: () => void }} opts - onTarget throws when the page has left the audited site since its load
+ */
+export async function probeMotion(page, targetUrl, { limits, errors, scrub, onTarget = () => {} }) {
+  const call = pageSide(page, '__atelierMotion', 'motion');
+  let script = null;
+  try {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    script = await page.addInitScript({ path: MOTION_JS });
+    await freshLoad(page, targetUrl);
+    await networkIdle(page);
+    onTarget();
+    const { late, found } = await onOneDocument(page, async () => {
+      await call('start');
+      const end = Date.now() + limits.motionTimeoutMs;
+      let late = false;
+      for (let i = 0; i < MOTION_SCREENS && !late && (await call('scroll')); i++) late = Date.now() >= end;
+      return { late, found: await call('results') };
+    });
+    const facts = cleanMotion(found);
+    if (late) errors.push({ probe: 'motion', message: `scrolling took longer than ${limits.motionTimeoutMs} ms, so motion further down the page was not looked for` });
+    if (found.failure) errors.push({ probe: 'motion', message: `not every animation could be looked at: ${errorMessage(found.failure, scrub)}` });
+    return facts;
+  } finally {
+    await script?.dispose().catch(() => {});
+    // The setting a new page has. Null would bring up the one of the operating system.
+    await page.emulateMedia({ reducedMotion: 'no-preference' }).catch(() => {});
+  }
 }

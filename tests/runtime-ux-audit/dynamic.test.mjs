@@ -6,7 +6,7 @@ import dgram from 'node:dgram';
 import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Ajv2020, addFormats, pluginRequire } from '../helpers/plugin-deps.mjs';
@@ -18,8 +18,8 @@ import { emptyFacts, runDynamicPass } from '../../plugins/atelier/skills/runtime
 import { summarizeInteractions } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/inp.mjs';
 import { contentTypeFor, hasHiddenSegment, startServer } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/serve.mjs';
 import {
-  LAUNCH_OPTIONS, cleanEntries, cleanKeyboard, cleanLoaf, cleanReflow, cleanSweep, cleanTextSpacing, errorMessage, freshLoad, probeKeyboard,
-  probeReflow, probeTextSpacing,
+  LAUNCH_OPTIONS, cleanEntries, cleanKeyboard, cleanLoaf, cleanMotion, cleanReflow, cleanSweep, cleanTextSpacing, errorMessage, freshLoad,
+  probeKeyboard, probeMotion, probeReflow, probeTextSpacing,
 } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/probes.mjs';
 import { launchUxChromium } from '../../plugins/atelier/skills/runtime-ux-audit/lib/browser.mjs';
 import { UxAuditError } from '../../plugins/atelier/skills/runtime-ux-audit/lib/errors.mjs';
@@ -334,6 +334,26 @@ describe('fact sanitizers', () => {
     expect(() => cleanKeyboard(null)).toThrow(/no data/);
   });
 
+  it('cleanMotion keeps the contract shape and drops hostile values', () => {
+    const long = 'x'.repeat(5000);
+    const float = { selector: '#hero', pseudoElement: '::before', kind: 'animation', name: 'float', infinite: true };
+    expect(cleanMotion({
+      animations: [
+        { ...float, duration: 3000.4 }, 'junk',
+        { selector: long, pseudoElement: long, kind: 'constructor', name: long, duration: Infinity, infinite: 1 }, { pseudoElement: 7, duration: '9' },
+      ],
+    })).toEqual({
+      animations: [
+        { ...float, durationMs: 3000 },
+        { selector: long.slice(0, 1000), pseudoElement: long.slice(0, 60), kind: 'script', name: long.slice(0, 60), durationMs: 0, infinite: false },
+        { selector: '', pseudoElement: null, kind: 'script', name: '', durationMs: 0, infinite: false },
+      ],
+    });
+    expect(cleanMotion({ animations: Array(300).fill(float) }).animations).toHaveLength(200);
+    expect(cleanMotion({})).toEqual({ animations: [] });
+    expect(() => cleanMotion(null)).toThrow(/no data/);
+  });
+
   it('cleanEntries validates numbers and caps the list', () => {
     const out = cleanEntries([
       ev(1, 'click', 10.5, 40, 12, 30, '#a'),
@@ -357,7 +377,7 @@ describe('fact sanitizers', () => {
     for (const fact of [
       sweep.interactive[0], sweep.repeatedGroups[0], sweep.viewTransitionNames[0], cleanReflow({ offenders: [raw] }).offenders[0],
       cleanTextSpacing({ clipped: [raw] }).clipped[0], cleanEntries([{ ...ev(1, 'click', 10, 40), ...raw }])[0],
-      cleanKeyboard({ obscured: [raw] }).obscured[0], cleanKeyboard({ noIndicator: [raw] }).noIndicator[0],
+      cleanKeyboard({ obscured: [raw] }).obscured[0], cleanKeyboard({ noIndicator: [raw] }).noIndicator[0], cleanMotion({ animations: [raw] }).animations[0],
     ]) expect(fact.ignore).toEqual(['tap-target-under-minimum', '', long.slice(0, 1000)]);
     expect(cleanReflow({ offenders: [{ ignore: Array(50).fill('') }] }).offenders[0].ignore).toHaveLength(20);
     for (const ignore of [[], [7], 'all', null, undefined]) expect(cleanReflow({ offenders: [{ ignore }] }).offenders[0]).not.toHaveProperty('ignore');
@@ -399,7 +419,7 @@ describe('fact sanitizers', () => {
 
 describe('runDynamicPass without a browser', () => {
   it('returns all-null facts from emptyFacts()', () => {
-    expect(emptyFacts()).toEqual({ engine: null, profile: null, navigation: null, rendered: null, sweep: null, interactions: null, dialogs: null, bfcache: null, reflow: null, textSpacing: null, keyboard: null, errors: [] });
+    expect(emptyFacts()).toEqual({ engine: null, profile: null, navigation: null, rendered: null, sweep: null, interactions: null, dialogs: null, bfcache: null, reflow: null, textSpacing: null, keyboard: null, motion: null, errors: [] });
   });
 
   it('rejects inputs it cannot load', async () => {
@@ -591,16 +611,25 @@ describe('freshLoad without a browser', () => {
   });
 });
 
-describe('reflow probe without a browser', () => {
-  /** A page whose overflow reads come from the list; the read after them is the measurement. */
+describe('layout probes without a browser', () => {
+  /** A page whose overflow reads come from the list. After a null another document is there, and is loading until the probe waits for it. */
   const fakePage = (overflows, measured) => {
     const log = { sizes: [], waits: [] };
+    let loading = false;
+    const read = (value) => {
+      loading = value === null;
+      return value;
+    };
+    const inPage = { start: () => (loading ? null : true), overflow: () => read(overflows.shift()), reflow: () => read(measured()), spacing: () => read(measured()) };
     return {
       log,
+      url: () => 'http://127.0.0.1:9/',
       viewportSize: () => ({ width: 412, height: 839 }),
       setViewportSize: async ({ width, height }) => { log.sizes.push([width, height]); },
       waitForTimeout: async (ms) => { log.waits.push(ms); },
-      evaluate: async () => (overflows.length > 0 ? overflows.shift() : measured()),
+      waitForFunction: async () => { loading = false; },
+      waitForLoadState: async () => {},
+      evaluate: async (fn, call) => (call ? inPage[call[1]]() : 200),
     };
   };
   const sizes = [[320, 256], [412, 839]];
@@ -622,19 +651,37 @@ describe('reflow probe without a browser', () => {
     await expect(probeReflow(page)).rejects.toThrow('the page went away');
     expect(page.log.sizes).toEqual(sizes);
   });
+
+  it('measures the document that takes the place of the first, at the same width, and no third one', async () => {
+    const again = [sizes[0], ...sizes];
+    const page = fakePage([280, null, 0, 0], () => ({ clientWidth: 320, scrollWidth: 320 }));
+    expect(await probeReflow(page)).toMatchObject({ clientWidth: 320, scrollWidth: 320 });
+    expect(page.log.sizes).toEqual(again);
+    const restless = fakePage([null, null, 0, 0], () => ({}));
+    await expect(probeReflow(restless)).rejects.toThrow('the page navigated while the reflow probe ran, so its result was dropped');
+    expect(restless.log.sizes).toEqual(again);
+
+    const spaced = (...answers) => probeTextSpacing(fakePage([], () => answers.shift()));
+    expect(await spaced(null, {})).toEqual({ clipped: [] });
+    await expect(spaced(null, null, {})).rejects.toThrow('the page navigated while the text-spacing probe ran, so its result was dropped');
+  });
 });
 
 describe('keyboard probe without a browser', () => {
-  /** A page whose in-page part gives these answers, one after each press. */
-  const fakePage = (visits) => {
+  /** A page whose in-page part gives these answers, one after each press. The document the probe waits for is on the last url and came with this status. */
+  const fakePage = (visits, { urls = ['http://127.0.0.1:9/'], status = 200 } = {}) => {
     const keys = [];
-    const answer = { start: () => undefined, visit: () => visits[keys.length - 1], results: () => ({ stops: 2, obscured: [], noIndicator: [] }) };
+    const answer = { start: () => true, visit: () => visits[keys.length - 1], results: () => ({ stops: 2, obscured: [], noIndicator: [] }) };
     return {
       keys,
+      url: () => urls[0],
       bringToFront: async () => {},
+      waitForFunction: async () => { urls = urls.slice(-1); },
+      waitForLoadState: async () => {},
       keyboard: { press: async (key) => { keys.push(key); } },
-      evaluate: async (fn, name) => {
-        const value = answer[name]();
+      evaluate: async (fn, call) => {
+        if (!call) return status;
+        const value = answer[call[1]]();
         if (value instanceof Error) throw value;
         return value;
       },
@@ -654,18 +701,103 @@ describe('keyboard probe without a browser', () => {
     expect(page.keys).toEqual(tabs(5));
   });
 
-  it('drops the result when the page navigates, and passes any other error through', async () => {
-    const gone = 'the page navigated while the keyboard probe ran, so its result was dropped';
-    for (const [answer, message] of [
-      // A document the walk did not start in, and one that went away during the call.
-      [null, gone],
-      [new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation'), gone],
-      [new Error('page.evaluate: Target crashed'), 'page.evaluate: Target crashed'],
-    ]) {
-      const page = fakePage([false, answer]);
-      await expect(probeKeyboard(page, 5)).rejects.toThrow(message);
-      expect(page.keys).toEqual(['Tab', 'Tab']);
+  it('walks once more when the page navigates, drops the result the second time, and passes any other error through', async () => {
+    // A document the walk did not start in, and one that went away during the call.
+    for (const gone of [null, new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation')]) {
+      const once = fakePage([false, gone, false, true, true, true]);
+      expect(await probeKeyboard(once, 5), gone).toMatchObject({ stops: 2 });
+      expect(once.keys, gone).toEqual(['Tab', 'Tab', ...tabs(2)]);
+      const dropped = 'the page navigated while the keyboard probe ran, so its result was dropped';
+      const twice = fakePage([false, gone, gone]);
+      await expect(probeKeyboard(twice, 5), gone).rejects.toThrow(dropped);
+      expect(twice.keys, gone).toEqual(['Tab', 'Tab', 'Tab']);
+      for (const other of [{ urls: ['http://127.0.0.1:9/#top', 'http://127.0.0.1:9/other'] }, { status: 503 }]) {
+        const page = fakePage([false, gone, true, true], other);
+        await expect(probeKeyboard(page, 5), gone).rejects.toThrow(dropped);
+        expect(page.keys, gone).toEqual(['Tab', 'Tab']);
+      }
+      const jumped = fakePage([false, gone, true, true], { urls: ['http://127.0.0.1:9/#top', 'http://127.0.0.1:9/#end'] });
+      expect(await probeKeyboard(jumped, 5), gone).toMatchObject({ stops: 2 });
     }
+    const crashed = fakePage([false, new Error('page.evaluate: Target crashed')]);
+    await expect(probeKeyboard(crashed, 5)).rejects.toThrow('page.evaluate: Target crashed');
+    expect(crashed.keys).toEqual(['Tab', 'Tab']);
+  });
+});
+
+describe('motion probe without a browser', () => {
+  const HERO = { selector: '#hero', pseudoElement: null, kind: 'animation', name: 'float', infinite: true };
+  /** A page with this many screens below the first one, that navigates so many times, and a log of what the probe does to it. */
+  const fakePage = ({ screens = 0, response = null, gone = 0, failure = null } = {}) => {
+    const log = [];
+    const inPage = {
+      start: () => true,
+      scroll: () => (gone-- > 0 ? null : screens-- > 0),
+      results: () => ({ failure, animations: [{ ...HERO, duration: 3000 }] }),
+    };
+    return {
+      log,
+      emulateMedia: async ({ reducedMotion }) => { log.push(reducedMotion); },
+      addInitScript: async ({ path }) => {
+        log.push(basename(path));
+        return { dispose: async () => { log.push('dispose'); } };
+      },
+      url: () => 'about:blank',
+      goto: async () => {
+        log.push('load');
+        return response;
+      },
+      waitForFunction: async () => {},
+      waitForLoadState: async () => {},
+      evaluate: async (fn, call) => {
+        if (!call) return 200;
+        log.push(call[1]);
+        return inPage[call[1]]();
+      },
+    };
+  };
+  const run = async (page, motionTimeoutMs = 60_000) => {
+    const errors = [];
+    return { facts: await probeMotion(page, 'http://127.0.0.1:9/', { limits: { motionTimeoutMs }, errors }), errors };
+  };
+  const found = { animations: [{ ...HERO, durationMs: 3000 }] };
+  const before = ['reduce', 'motion.js', 'load', 'start'];
+  const after = ['dispose', 'no-preference'];
+
+  it('turns reduced motion on, loads the page, scrolls to its end or ten screens, and puts everything back', async () => {
+    for (const [screens, scrolls] of [[0, 1], [2, 3], [50, 10]]) {
+      const page = fakePage({ screens });
+      expect(await run(page), `${screens} screens`).toEqual({ facts: found, errors: [] });
+      expect(page.log, `${screens} screens`).toEqual([...before, ...Array(scrolls).fill('scroll'), 'results', ...after]);
+    }
+  });
+
+  it('stops when its time is up, keeps what it found and says so', async () => {
+    const page = fakePage({ screens: 50 });
+    const message = 'scrolling took longer than 0 ms, so motion further down the page was not looked for';
+    expect(await run(page, 0)).toEqual({ facts: found, errors: [{ probe: 'motion', message }] });
+    expect(page.log).toEqual([...before, 'scroll', 'results', ...after]);
+  });
+
+  it('says when an animation could not be looked at, and keeps the others', async () => {
+    const message = 'not every animation could be looked at: el.getBBox is not a function';
+    expect(await run(fakePage({ failure: 'el.getBBox is not a function' }))).toEqual({ facts: found, errors: [{ probe: 'motion', message }] });
+  });
+
+  it('starts over in the document that takes the place of the first', async () => {
+    const page = fakePage({ screens: 1, gone: 1 });
+    expect(await run(page)).toEqual({ facts: found, errors: [] });
+    expect(page.log).toEqual([...before, 'scroll', 'start', 'scroll', 'scroll', 'results', ...after]);
+  });
+
+  it('puts everything back when the load fails and when the page navigates twice', async () => {
+    const failed = fakePage({ response: { status: () => 503 } });
+    await expect(run(failed)).rejects.toThrow('the page answered Chromium with HTTP 503, so it was not probed');
+    expect(failed.log).toEqual(['reduce', 'motion.js', 'load', ...after]);
+
+    const gone = fakePage({ gone: 2 });
+    await expect(run(gone)).rejects.toThrow('the page navigated while the motion probe ran, so its result was dropped');
+    expect(gone.log).toEqual([...before, 'scroll', 'start', 'scroll', ...after]);
   });
 });
 
@@ -673,7 +805,7 @@ describe('browser init scripts', () => {
   const files = readdirSync(join(DYNAMIC_DIR, 'browser')).filter((f) => f.endsWith('.js'));
 
   it('never register unload, beforeunload or pagehide handlers (they would skew the bfcache probe)', () => {
-    expect(files.sort()).toEqual(['keyboard.js', 'layout.js', 'observers.js', 'sweep.js']);
+    expect(files.sort()).toEqual(['keyboard.js', 'layout.js', 'motion.js', 'observers.js', 'sweep.js']);
     for (const f of files) {
       const src = readFileSync(join(DYNAMIC_DIR, 'browser', f), 'utf8');
       expect(src, f).not.toMatch(/addEventListener\(\s*['"`](unload|beforeunload|pagehide)/);
@@ -1027,6 +1159,38 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
     }
   }, 240_000);
 
+  it('holds a local page to the same rules on its later visits', async () => {
+    const hits = [];
+    await withServer((req, res) => {
+      hits.push(req.url);
+      res.writeHead(204);
+      res.end();
+    }, async (other) => {
+      const { dir, cleanup } = tempDir('ux-dyn-egress-');
+      try {
+        writeFiles(dir, {
+          'index.html': '<!doctype html><meta name="viewport" content="width=device-width"><title>t</title><button id="ok" type="button">OK</button><script>'
+            // Each visit asks an origin of its own too, so that the error tells which of them were held back.
+            + `const send = (visit) => ['${other}', 'http://' + visit + '.test'].forEach((origin) => fetch(origin + '/' + visit, { mode: 'no-cors' }).catch(() => {}));`
+            + "matchMedia('(max-width: 320px)').addEventListener('change', () => send('layout'));"
+            + "document.getElementById('ok').addEventListener('focus', () => send('keyboard'));"
+            + "if (matchMedia('(prefers-reduced-motion: reduce)').matches) send('motion');</script>",
+        });
+        const root = safeRealpath(dir);
+        const filePath = join(root, 'index.html');
+        const out = await runDynamicPass({ page: { kind: 'file', url: pathToFileURL(filePath).href, filePath, root }, limits: { settleMs: 100, maxTabs: 0, maxTaps: 0 } });
+        expect(hits).toEqual([]);
+        expect(out.errors).toEqual([{
+          probe: 'network',
+          message: `blocked requests to ${other}, http://keyboard.test, http://layout.test, http://motion.test; a local page only reaches the loopback server and --allow-origin origins`,
+        }]);
+        for (const probe of ['reflow', 'textSpacing', 'keyboard', 'motion']) expect(out[probe], probe).not.toBeNull();
+      } finally {
+        cleanup();
+      }
+    });
+  }, 120_000);
+
   it('records a failed navigation and skips the page probes', async () => {
     const port = await new Promise((resolve) => {
       const srv = net.createServer();
@@ -1060,7 +1224,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
     limits: { settleMs: 100, maxTabs: 1, maxDialogTriggers: 1, maxKeyboardTabs: 1, ...limits },
   });
 
-  const PROBES = ['navigation', 'rendered', 'sweep', 'interactions', 'dialogs', 'bfcache', 'reflow', 'textSpacing', 'keyboard'];
+  const PROBES = ['navigation', 'rendered', 'sweep', 'interactions', 'dialogs', 'bfcache', 'reflow', 'textSpacing', 'keyboard', 'motion'];
   const refusedFor = (other) => `navigation to ${other} was refused: the dynamic pass only loads the audited origin; audit that URL directly if that was intended`;
 
   it('refuses a redirect to another origin instead of auditing that page', async () => {
@@ -1128,6 +1292,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(byProbe.bfcache).toContain('HTTP 503');
       expect(byProbe.reflow).toContain('HTTP 503');
       expect(byProbe.keyboard).toContain('HTTP 503');
+      expect(byProbe.motion).toContain('HTTP 503');
     });
   }, 120_000);
 
@@ -1140,7 +1305,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
         return;
       }
       documents += 1;
-      // The first three loads are for the sweep, the dialogs and the bfcache, the last one is for the keyboard.
+      // The first three loads are for the sweep, the dialogs and the bfcache, the last two for the keyboard and for motion.
       res.writeHead(documents === 4 ? 503 : 200, { 'content-type': 'text/html' });
       res.end('<!doctype html><meta name="viewport" content="width=device-width"><p>audited</p><button id="ok" type="button">OK</button>');
     }, async (base) => {
@@ -1152,7 +1317,67 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       const message = 'the page answered Chromium with HTTP 503, so it was not probed';
       expect(out.errors).toEqual([{ probe: 'text-spacing', message }, { probe: 'reflow', message }]);
       expect(out.keyboard).toEqual({ stops: 1, obscured: [], noIndicator: [] });
-      expect(documents).toBe(5);
+      expect(out.motion).toEqual({ animations: [] });
+      expect(documents).toBe(6);
+    });
+  }, 120_000);
+
+  it('measures nothing on the error page that a visit ends on when the page leaves after its load', async () => {
+    const hits = [];
+    let documents = 0;
+    await otherOrigin(hits, (other) => withServer((req, res) => {
+      if (req.url === '/') documents += 1;
+      res.writeHead(200, { 'content-type': 'text/html' });
+      // The first visits, for the layout, keyboard and motion probes, begin with the fourth load.
+      res.end('<!doctype html><meta name="viewport" content="width=device-width"><title>t</title><p>audited</p>'
+        + (documents > 3 ? `<script>addEventListener('load', () => setTimeout(() => { location.href = '${other}/late'; }, 50));</script>` : ''));
+    }, async (base) => {
+      const out = await runDynamicPass(httpInput(base));
+      expect(hits).toEqual([]);
+      expect(out.errors).toEqual([
+        { probe: 'text-spacing', message: refusedFor(other) },
+        { probe: 'reflow', message: 'the page left the audited origin (it is on chrome-error://chromewebdata/), so it was not probed' },
+        { probe: 'keyboard', message: refusedFor(other) },
+        { probe: 'motion', message: refusedFor(other) },
+      ]);
+      expect(PROBES.filter((probe) => out[probe] === null)).toEqual(['reflow', 'textSpacing', 'keyboard', 'motion']);
+    }));
+  }, 120_000);
+
+  it('drops only the reflow facts when the page loads itself again and its server answers with an error', async () => {
+    let documents = 0;
+    await withServer((req, res) => {
+      if (req.url === '/') documents += 1;
+      // The fourth load is the one for the layout probes. The page asks for the next one itself, once it is 320 px wide.
+      const down = documents === 5;
+      res.writeHead(down ? 503 : 200, { 'content-type': 'text/html' });
+      res.end(down ? '<!doctype html><title>Down</title><p>Try again later.</p>' : '<!doctype html><meta name="viewport" content="width=device-width"><title>t</title><p>audited</p>'
+        + '<script>matchMedia("(max-width: 320px)").addEventListener("change", () => location.reload());</script>');
+    }, async (base) => {
+      const out = await runDynamicPass(httpInput(base));
+      expect(out.errors).toEqual([{ probe: 'reflow', message: 'the page navigated while the reflow probe ran, so its result was dropped' }]);
+      expect(PROBES.filter((probe) => out[probe] === null)).toEqual(['reflow']);
+      expect(documents).toBe(7);
+    });
+  }, 120_000);
+
+  it('keeps every other fact when only the load for the motion probe fails', async () => {
+    let documents = 0;
+    await withServer((req, res) => {
+      if (req.url !== '/') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      documents += 1;
+      // It is the last one.
+      res.writeHead(documents === 6 ? 503 : 200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><meta name="viewport" content="width=device-width"><p>audited</p><button id="ok" type="button">OK</button>');
+    }, async (base) => {
+      const out = await runDynamicPass(httpInput(base));
+      expect(out.errors).toEqual([{ probe: 'motion', message: 'the page answered Chromium with HTTP 503, so it was not probed' }]);
+      expect(PROBES.filter((probe) => out[probe] === null)).toEqual(['motion']);
+      expect(documents).toBe(6);
     });
   }, 120_000);
 
@@ -1177,19 +1402,23 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(out.textSpacing).toEqual({ clipped: [] });
       expect(out.reflow).toMatchObject({ clientWidth: 320, scrollWidth: 320 });
       expect(out.keyboard).toEqual({ stops: 0, obscured: [], noIndicator: [] });
-      expect(documents).toBe(5);
+      expect(out.motion).toEqual({ animations: [] });
+      expect(documents).toBe(6);
     });
   }, 120_000);
 
-  it('measures the layout with the content scripts add after the load event, and the text spacing before it resizes the page', async () => {
+  it('measures with the content that scripts add after the load event, and the text spacing before it resizes the page', async () => {
     await withServer((req, res) => {
       const late = req.url === '/content';
       // Later than a page with nothing on it would have been measured.
       setTimeout(() => {
         res.writeHead(200, { 'content-type': 'text/html' });
         res.end(late ? '<div id="box" style="width: 600px"><p id="cut" style="font: 16px/20px monospace; height: 20px; width: 96px; overflow: hidden">Total due</p></div>'
-          : '<!doctype html><meta name="viewport" content="width=device-width"><title>t</title><main></main>'
-            + '<script>fetch("/content").then((r) => r.text()).then((html) => { document.querySelector("main").innerHTML = html; });'
+          + '<div style="height: 2000px"></div><p id="offer">Offer</p>'
+          : '<!doctype html><meta name="viewport" content="width=device-width"><title>t</title>'
+            + '<style>#offer { transform: translateY(40px); transition: transform .6s } #offer.seen { transform: none }</style><main></main>'
+            + '<script>const io = new IntersectionObserver((all) => all.forEach((e) => e.target.classList.toggle("seen", e.isIntersecting)));'
+            + 'fetch("/content").then((r) => r.text()).then((html) => { document.querySelector("main").innerHTML = html; io.observe(document.getElementById("offer")); });'
             + 'addEventListener("resize", () => { document.getElementById("cut").style.height = "auto"; });</script>');
       }, late ? 400 : 0);
     }, async (base) => {
@@ -1197,7 +1426,45 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(out.errors).toEqual([]);
       expect(out.reflow.offenders.map((o) => o.selector)).toEqual(['#box']);
       expect(out.textSpacing.clipped.map((b) => b.selector)).toEqual(['#cut']);
+      expect(out.motion.animations.map((a) => a.selector)).toEqual(['#offer']);
     });
+  }, 120_000);
+
+  /** What the pass finds on a page with a box that slides in and is wider than 320 px, and a link behind a cookie bar. */
+  const shopWith = (script) => withServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<!doctype html><meta name="viewport" content="width=device-width"><title>t</title><style>body { margin: 0 }'
+      + '@keyframes slide { from { transform: translateX(-90px) } } #intro { width: 400px; animation: slide 2s } #terms { position: absolute; top: 790px }'
+      + '#cookies { position: fixed; left: 0; right: 0; bottom: 0; height: 80px; background: #fff }</style>'
+      + '<h1 id="intro">Welcome</h1><a id="terms" href="#x">Terms</a><div id="cookies">We use cookies. <button id="accept" type="button">Accept</button></div>'
+      + `<script>${script}</script>`);
+  }, async (base) => {
+    const out = await runDynamicPass(httpInput(base, { maxKeyboardTabs: 5 }));
+    expect(out.errors).toEqual([]);
+    expect(out.reflow.offenders).toMatchObject([{ selector: '#intro' }]);
+    expect(out.keyboard.obscured).toMatchObject([{ selector: '#terms', coveredBy: '#cookies' }]);
+    expect(out.motion.animations).toMatchObject([{ selector: '#intro' }]);
+    return out;
+  });
+
+  it('gives the layout, keyboard and motion probes a first visit, whatever was tapped and stored before', async () => {
+    const out = await shopWith(`
+      const bar = document.getElementById('cookies');
+      document.getElementById('accept').addEventListener('click', () => {
+        localStorage.consent = sessionStorage.consent = 1;
+        document.cookie = 'consent=1; max-age=999';
+        bar.remove();
+      });
+      if (localStorage.consent || sessionStorage.consent || document.cookie.includes('consent')) bar.remove();
+      if (sessionStorage.seen) document.getElementById('intro').remove();
+      sessionStorage.seen = 1;`);
+    expect(out.interactions.attempted).toContainEqual({ kind: 'tap', target: '#accept' });
+  }, 120_000);
+
+  it('measures a page that loads itself again, on a first visit or when its width changes', async () => {
+    await shopWith(`
+      if (!localStorage.version) addEventListener('load', () => { localStorage.version = 2; location.reload(); });
+      matchMedia('(max-width: 400px)').addEventListener('change', () => setTimeout(() => location.reload(), 100));`);
   }, 120_000);
 
   it('drops a dialog result read after the page left for another origin', async () => {
@@ -1264,23 +1531,24 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(out.reflow).toBeNull();
       expect(out.textSpacing).toBeNull();
       expect(out.keyboard).toBeNull();
-      expect(out.errors.map((e) => e.probe)).toEqual(['interactions', 'dialogs', 'bfcache', 'text-spacing', 'reflow', 'keyboard', 'navigate']);
+      expect(out.motion).toBeNull();
+      expect(out.errors.map((e) => e.probe)).toEqual(['interactions', 'dialogs', 'bfcache', 'text-spacing', 'reflow', 'keyboard', 'motion', 'navigate']);
       expect(out.errors[0].message).toMatch(/^navigated-away: tapping #go left the page/);
-      expect(out.errors[6].message).toBe(refusedFor(other));
+      expect(new Set(out.errors.slice(3).map((e) => e.message))).toEqual(new Set([refusedFor(other)]));
       expect(JSON.stringify(out)).not.toContain('INTERNAL-TOKEN');
     }));
   }, 120_000);
 
-  it('drops only the keyboard facts when the page reloads itself or tries to leave as a control gets focus', async () => {
+  it('drops only the keyboard facts when the page reloads itself or leaves as a control gets focus', async () => {
     const hits = [];
+    const dropped = 'the page navigated while the keyboard probe ran, so its result was dropped';
     await otherOrigin(hits, async (other) => {
-      for (const [go, more] of [
-        ['location.reload()', []],
-        [`location.href = '${other}/on-focus'`, [{ probe: 'navigate', message: refusedFor(other) }]],
+      for (const [go, message] of [
+        ['location.reload()', dropped], ["location.href = '/elsewhere'", dropped], [`location.href = '${other}/on-focus'`, refusedFor(other)],
       ]) {
         await withServer((req, res) => {
           res.writeHead(200, { 'content-type': 'text/html' });
-          res.end('<!doctype html><meta name="viewport" content="width=device-width"><title>t</title>'
+          res.end(req.url === '/elsewhere' ? '<!doctype html><title>t</title><a href="#x">Link</a>' : '<!doctype html><meta name="viewport" content="width=device-width"><title>t</title>'
             + '<button id="open" type="button" aria-haspopup="dialog">Open</button><dialog id="d" aria-label="Notice"><p>Notice</p></dialog>'
             + '<script>document.getElementById("open").addEventListener("click", () => document.getElementById("d").showModal());</script>'
             + `<a href="/other" onfocus="${go}">Other</a>${'<p><a href="#x">Link</a></p>'.repeat(20)}`);
@@ -1288,13 +1556,56 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
           // No Tab in the interaction probe, so that nothing but the walk gets to the link.
           const out = await runDynamicPass(httpInput(base, { maxTabs: 0, maxTaps: 0, maxKeyboardTabs: 40 }));
           expect(out.keyboard, go).toBeNull();
-          expect(out.errors, go).toEqual([{ probe: 'keyboard', message: 'the page navigated while the keyboard probe ran, so its result was dropped' }, ...more]);
+          expect(out.errors, go).toEqual([{ probe: 'keyboard', message }]);
           expect(out.dialogs, go).toMatchObject([{ trigger: '#open', opened: true, closed: true, restoredToTrigger: true }]);
           expect(out.bfcache, go).toEqual({ supported: true, restored: true, reasons: [] });
+          expect(out.motion, go).toEqual({ animations: [] });
         });
       }
     });
     expect(hits).toEqual([]);
+  }, 120_000);
+
+  it('holds a refused navigation only against the probe that it stopped', async () => {
+    const hits = [];
+    await otherOrigin(hits, (other) => withServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><meta name="viewport" content="width=device-width"><title>t</title>'
+        + '<p id="cut" style="font: 16px/20px monospace; height: 20px; width: 96px; overflow: hidden">Total due</p>'
+        + '<button id="pay" type="button">Pay</button><div style="width: 400px; height: 2000px"></div>'
+        + `<script>const leave = () => { location.href = '${other}/checkout'; };`
+        // The tap, the layout that gets 320 px wide, and the scrolling of the motion probe.
+        + 'document.getElementById("pay").addEventListener("click", leave); addEventListener("scroll", leave);'
+        + 'matchMedia("(max-width: 320px)").addEventListener("change", () => setTimeout(leave, 150));</script>');
+    }, async (base) => {
+      const out = await runDynamicPass(httpInput(base));
+      expect(hits).toEqual([]);
+      expect(out.textSpacing.clipped.map((b) => b.selector)).toEqual(['#cut']);
+      expect(out.keyboard).toEqual({ stops: 1, obscured: [], noIndicator: [] });
+      // Not what Chromium's error page looks like.
+      expect([out.reflow, out.motion]).toEqual([null, null]);
+      expect(out.errors).toEqual([
+        { probe: 'interactions', message: expect.stringMatching(/^navigated-away: tapping #pay left the page/) },
+        ...['reflow', 'motion', 'navigate'].map((probe) => ({ probe, message: refusedFor(other) })),
+      ]);
+    }));
+  }, 120_000);
+
+  it('loads the page anew for each probe when a redirect has given its URL a fragment', async () => {
+    let loads = 0;
+    await withServer((req, res) => {
+      if (req.url === '/app') loads += 1;
+      if (req.url === '/') res.writeHead(302, { location: '/app#/home' });
+      else res.writeHead(req.url === '/app' ? 200 : 404, { 'content-type': 'text/html' });
+      res.end(req.url === '/app' ? '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>t</title><p>Shop</p>' : '');
+    }, async (base) => {
+      const res = await auditRuntimeUx({
+        url: `${base}/`, dynamic: true, write: false, brand: null, timestamp: FIXED_TS, dynamicLimits: { settleMs: 100, maxTabs: 1, maxKeyboardTabs: 1 },
+      });
+      expect(res.raw.errors).toEqual([]);
+      // Once for the static pass. In Chromium for the sweep, the dialogs, the bfcache, the layout, the keyboard and motion.
+      expect(loads).toBe(7);
+    });
   }, 120_000);
 
   it('follows a same-origin redirect and leaves frames of other origins alone', async () => {
@@ -1334,7 +1645,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
   }, 120_000);
 });
 
-describe.skipIf(!chromiumAvailable)('layout and keyboard probes in Chromium', () => {
+describe.skipIf(!chromiumAvailable)('layout, keyboard and motion probes in Chromium', () => {
   const REFLOW = 'reflow-horizontal-scroll-at-320';
   const SPACING = 'text-spacing-clips-content';
   const VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">';
@@ -1363,10 +1674,14 @@ describe.skipIf(!chromiumAvailable)('layout and keyboard probes in Chromium', ()
     await new Promise((r) => server.close(r));
   });
 
-  /** Serve a page and load it as the dynamic pass does. */
-  async function open(body, css = '', { head = VIEWPORT, html = '<html lang="en">', headers = {} } = {}) {
+  const address = () => `http://127.0.0.1:${server.address().port}/`;
+  function serve(body, css = '', { head = VIEWPORT, html = '<html lang="en">', headers = {} } = {}) {
     doc = { css, headers, html: `<!doctype html>${html}<head><title>t</title>${head}<link rel="stylesheet" href="/site.css"></head><body>${body}</body></html>` };
-    await freshLoad(page, `http://127.0.0.1:${server.address().port}/`);
+  }
+  /** Serve a page and load it as the dynamic pass does. */
+  async function open(...args) {
+    serve(...args);
+    await freshLoad(page, address());
   }
   const reflowOf = async (...args) => {
     await open(...args);
@@ -1417,6 +1732,19 @@ describe.skipIf(!chromiumAvailable)('layout and keyboard probes in Chromium', ()
       'body { margin: 0 }',
     );
     expect(facts).toMatchObject({ clientWidth: 320, scrollWidth: 320, offenders: [] });
+  }, 60_000);
+
+  it('measures a page that loads itself again when its width changes', async () => {
+    for (const script of [
+      'matchMedia("(max-width: 400px)").addEventListener("change", () => location.reload());',
+      'const width = () => document.documentElement.clientWidth, own = width(); addEventListener("resize", () => setTimeout(() => { if (width() !== own) location.reload(); }, 100));',
+    ]) {
+      // The first run puts the width back, so the page is on its way again when the second one loads it.
+      for (const run of [1, 2]) {
+        const { offenders } = await reflowOf(`<div id="box">Text</div><script>${script}</script>`, 'body { margin: 0 } #box { width: 400px }');
+        expect(selectors(offenders), `${script} run ${run}`).toEqual(['#box']);
+      }
+    }
   }, 60_000);
 
   it('passes a wide table in a box that scrolls and asks for review of bare two-dimensional content', async () => {
@@ -1611,6 +1939,16 @@ describe.skipIf(!chromiumAvailable)('layout and keyboard probes in Chromium', ()
     expect((await probeReflow(page)).scrollWidth).toBe(320);
     expect(page.viewportSize()).toEqual({ width: 412, height: 839 });
     expect(await state()).toEqual(before);
+  }, 60_000);
+
+  it('starts no probe in a document that is still loading, and answers nothing in one it has not started in', async () => {
+    await open('<script>window.early = [__atelierLayout.start(), __atelierKeyboard.start()];</script>');
+    const answers = await page.evaluate(async () => {
+      const [layout, keyboard] = [window.__atelierLayout, window.__atelierKeyboard];
+      const calls = [layout.overflow, layout.reflow, layout.spacing, keyboard.visit, keyboard.results];
+      return [...window.early, ...await Promise.all(calls.map((call) => call())), layout.start(), keyboard.start()];
+    });
+    expect(answers).toEqual([...Array(7).fill(null), true, true]);
   }, 60_000);
 
   it('reads data-atelier-ignore when it finds the element, whatever the page has made of its classes by then', async () => {
@@ -1865,6 +2203,218 @@ describe.skipIf(!chromiumAvailable)('layout and keyboard probes in Chromium', ()
         expect(clean.raw.errors, path).toEqual([]);
         for (const id of [OBSCURED, INDICATOR]) expect(outcome(clean, id), `${id} on ${path}`).toMatchObject({ status: 'passed', nodes: [] });
         expect(clean.raw.incomplete.map((v) => v.ruleId), path).not.toContain(`atelier/runtime-ux/${OBSCURED}`);
+      }
+    }, 120_000);
+  });
+
+  describe('reduced motion', () => {
+    const PERSISTS = 'motion-persists-under-reduced-motion';
+    const FLOAT = '@keyframes float { to { transform: translateY(-20px) } } .float { animation: float 3s ease-in-out infinite alternate }';
+    const TURN = '@keyframes turn { to { transform: rotate(1turn) } } .turn { animation: turn 1s linear infinite }';
+    const reduced = (css) => `@media (prefers-reduced-motion: reduce) { ${css} }`;
+    /** What still moves on a page. No machine is slow enough for the limit. */
+    const motionOf = async (...args) => {
+      serve(...args);
+      const errors = [];
+      const facts = await probeMotion(page, address(), { limits: { motionTimeoutMs: 60_000 }, errors });
+      expect(errors).toEqual([]);
+      return facts;
+    };
+    const moversOf = async (...args) => selectors((await motionOf(...args)).animations);
+
+    it('names a hero that never stops floating, and passes it under each of the usual overrides', async () => {
+      const hero = '<h1 class="float" id="hero">Shop</h1>';
+      const facts = await motionOf(hero, FLOAT);
+      expect(facts).toEqual({ animations: [{ selector: '#hero', pseudoElement: null, kind: 'animation', name: 'float', durationMs: 3000, infinite: true }] });
+      const r = await judge(PERSISTS, { motion: facts });
+      expect(r).toMatchObject({
+        status: 'failed', incomplete: [],
+        nodes: [{ selector: '#hero', snippet: 'animation: float 3000ms infinite', data: { durationMs: 3000, infinite: true, name: 'float' } }],
+      });
+      expect(r.nodes[0].message).toContain('animation "float", 3000 ms, endless');
+
+      for (const css of [
+        '#hero { animation: none }',
+        '* { animation: none !important; transition: none !important }',
+        '*, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important }',
+        '* { animation-duration: 0.01ms !important }',
+      ]) {
+        const still = await motionOf(hero, `${FLOAT} ${reduced(css)}`);
+        expect(still, css).toEqual({ animations: [] });
+        expect((await judge(PERSISTS, { motion: still })).status, css).toBe('passed');
+      }
+    }, 60_000);
+
+    it('judges what an override does, not that there is one', async () => {
+      const movers = await moversOf(
+        `${['loses', 'moves', 'off', 'paused', 'hidden', 'gone', 'fades', 'late', 'left', 'right', 'opens'].map((id) => `<p class="float" id="${id}">Text</p>`).join('')}
+        <div id="clear"><p class="float">Text</p></div><p id="shine">Text</p><p id="opts">Text</p><div style="height: 2000px"></div>
+        <script>setTimeout(() => { late.style.visibility = 'visible'; opens.style.left = 0; }, 300);</script>`,
+        `${FLOAT} @keyframes fade { to { opacity: 0 } } #shine::after { content: ""; position: absolute; opacity: 0; animation: float 2s infinite }
+        #loses { animation: float 2s 9 } #late { visibility: hidden }
+        #left, #right, #opens { position: fixed; left: -300px; width: 280px } #right { left: calc(100% + 20px) }
+        @media (prefers-reduced-motion: no-preference) { #opts { animation: float 2s infinite } }
+        ${reduced(`p { animation: none } #off { animation: none } #paused { animation-play-state: paused } #hidden { visibility: hidden }
+          #gone { display: none } #fades { animation-name: fade } #clear { opacity: 0 }`)}`,
+      );
+      // The override for p loses to a class and to an id. Endless ones come first.
+      expect(movers).toEqual(['#moves', '#late', '#opens', '#loses']);
+    }, 60_000);
+
+    it('finds what a page reveals on scroll, however late it starts, and no fade or change of color', async () => {
+      const facts = await motionOf(
+        '<div class="screen">Top</div><p class="reveal up" id="up">Up</p><p class="reveal" id="fade">Fade</p><p class="tint" id="tint">Tint</p>'
+          + '<div class="screen"></div><p class="reveal up" id="late">Late</p>'
+          + '<script>const io = new IntersectionObserver((all) => all.forEach((e) => e.target.classList.toggle("in", e.isIntersecting)));'
+          + 'document.querySelectorAll("p").forEach((p) => io.observe(p));</script>',
+        `html { scroll-behavior: smooth } .screen { height: 900px } .reveal { opacity: 0; transition: opacity .6s, transform .6s } .up { transform: translateY(40px) }
+        .tint { transition: all .6s } .tint.in { color: red; background: gold } .reveal.in { opacity: 1; transform: none } #late { transition-delay: 3600s }`,
+      );
+      const up = { selector: '#up', pseudoElement: null, kind: 'transition', name: 'transform', durationMs: 600, infinite: false };
+      expect(facts).toEqual({ animations: [up, { ...up, selector: '#late' }] });
+    }, 60_000);
+
+    it('finds element.animate(), unless the script asks first, ends it at once or changes nothing', async () => {
+      const facts = await motionOf(
+        `${['toast', 'slides', 'grows', 'asks', 'ended', 'stuck', 'rests', 'fades'].map((id) => `<p id="${id}">Text</p>`).join('')}<div style="height: 2000px"></div><script>
+          const run = (id, frames, options = 800) => document.getElementById(id).animate(frames, options);
+          run('toast', { bottom: ['-50px', '0px'] });
+          setTimeout(() => document.getElementById('toast').remove(), 300);
+          run('slides', { transform: ['translateX(-50px)', 'none'] });
+          run('grows', { scale: 1.1 });
+          if (!matchMedia('(prefers-reduced-motion: reduce)').matches) run('asks', { transform: ['translateX(-50px)', 'none'] });
+          run('ended', { transform: ['translateX(-50px)', 'none'] }, { duration: 800, fill: 'both' }).finish();
+          run('stuck', { left: ['0px', '50px'] }, Infinity);
+          run('rests', { opacity: [0, 1], transform: 'none' });
+          run('fades', { opacity: [0, 1] });
+        </script>`,
+      );
+      const slides = { selector: '#slides', pseudoElement: null, kind: 'script', name: 'transform', durationMs: 800, infinite: false };
+      // The toast is gone by the time the page is asked, so it comes last.
+      expect(facts).toEqual({ animations: [slides, { ...slides, selector: '#grows', name: 'scale' }, { ...slides, selector: '#toast', name: 'bottom' }] });
+    }, 60_000);
+
+    it('does not start a transition itself, between two changes that a script makes before the next frame', async () => {
+      const movers = await moversOf(
+        `<p id="box">Text</p><script>
+          const { style } = document.getElementById('box');
+          const twice = () => setTimeout(() => {
+            style.transform = 'translateX(90px)';
+            requestAnimationFrame(() => { style.transform = 'none'; });
+          });
+          for (let n = 1; n < 30; n += 1) setTimeout(() => requestAnimationFrame(twice), n * 20);
+        </script>`,
+        '#box { transition: transform 1s }',
+      );
+      expect(movers).toEqual([]);
+    }, 60_000);
+
+    it('leaves small spinners, busy indicators and scroll-driven animations alone, and nothing else that turns', async () => {
+      const facts = await motionOf(
+        '<i class="turn ring" id="spinner"></i><svg class="turn" id="icon" width="48" height="48" viewBox="0 0 480 480"><g class="turn" id="part"><path d="M0 0h400v400H0z"/></g></svg>'
+          + '<p class="dot" id="dot">Loading</p><div class="turn big" id="progress" role="progressbar" aria-label="Upload"></div>'
+          + '<section aria-busy="true"><div class="turn big" id="busy"></div></section><p class="float" id="bar">Read</p><p class="float" id="idle">Text</p>'
+          + '<p class="float ring" id="bounces">Text</p><div class="orbit ring" id="orbits"></div><div class="big" id="gear"></div>'
+          + '<svg width="200" height="200" viewBox="0 0 50 50"><g class="turn" id="wheel"><path d="M0 0h40v40H0z"/></g></svg>',
+        `${FLOAT} ${TURN} .ring { display: block; box-sizing: border-box; width: 64px; height: 64px; border: 4px solid } .big { width: 100px; height: 100px }
+        .dot::after, #gear::before { content: ""; position: absolute; width: 20px; height: 20px; animation: turn 1s linear infinite } #gear::before { width: 80px }
+        @keyframes orbit { from { transform: rotate(0deg) translateX(90px) rotate(0deg) } to { transform: rotate(1turn) translateX(90px) rotate(-1turn) } } .orbit { animation: orbit 9s infinite }
+        #bar { animation: float linear; animation-timeline: scroll() } #idle { animation-timeline: none }`,
+      );
+      expect(facts.animations.map((a) => [a.selector, a.pseudoElement, a.name])).toEqual([
+        ['#bounces', null, 'float'], ['#orbits', null, 'orbit'], ['#gear', '::before', 'turn'], ['#wheel', null, 'turn'],
+      ]);
+    }, 60_000);
+
+    it('leaves out a turning gradient, and loses nothing else to an element that it cannot look at', async () => {
+      const hero = '<p class="float" id="hero">Text</p>';
+      const svg = (paint, wheel) => `<svg width="200" height="200"><linearGradient id="paint" ${paint}><stop /></linearGradient><path id="wheel" ${wheel} fill="url(#paint)" d="M0 0h200v200H0z" /></svg>`;
+      expect(await moversOf(`${svg('class="turn"', '')}${hero}`, `${FLOAT} ${TURN}`)).toEqual(['#hero']);
+
+      serve(`${svg('', 'class="turn"')}${hero}<script>document.getElementById('wheel').getBBox = () => { throw new Error('no box'); };</script>`, `${FLOAT} ${TURN}`);
+      const errors = [];
+      const facts = await probeMotion(page, address(), { limits: { motionTimeoutMs: 60_000 }, errors });
+      expect(selectors(facts.animations)).toEqual(['#hero']);
+      expect(errors).toEqual([{ probe: 'motion', message: 'not every animation could be looked at: no box' }]);
+    }, 60_000);
+
+    it('counts each property that moves a box, and neither other properties nor a transform that does nothing', async () => {
+      const moves = {
+        transform: 'skewX(9deg)', translate: '0 9px', scale: '1.1', rotate: '90deg', 'offset-distance': '9px', 'margin-left': '9px', 'margin-block': '9px',
+        top: '9px', right: '9px', bottom: '9px', left: '9px', inset: '9px', 'inset-inline-start': '9px',
+      };
+      const stays = [
+        ['opacity', '.5'], ['color', 'red'], ['filter', 'blur(2px)'], ['background-position', '9px 0'], ['width', '90px'],
+        ['transform', 'translate3d(0, 0, 0) scale3d(1, 1, 1) rotate(0deg)'], ['transform', 'matrix(1, 0, 0, 1, 0, 0)'], ['translate', '0 0'], ['scale', '1'], ['rotate', '0deg'],
+      ];
+      const animate = (id, prop, value, ms = 800) => `@keyframes ${id} { to { ${prop}: ${value} } } #${id} { animation: ${id} ${ms}ms }`;
+      const ids = [...Object.keys(moves), ...stays.map((_, i) => `stays-${i}`), 'short', 'longer'];
+      const movers = await moversOf(ids.map((id) => `<div id="${id}"></div>`).join(''), [
+        "div { position: relative; width: 100px; height: 20px; offset-path: path('M0 0 L90 0'); offset-rotate: 0deg }",
+        ...Object.entries(moves).map(([prop, value]) => animate(prop, prop, value)),
+        ...stays.map(([prop, value], i) => animate(`stays-${i}`, prop, value)),
+        animate('short', 'top', '9px', 100), animate('longer', 'top', '9px', 101),
+      ].join('\n'));
+      expect(movers).toEqual([...Object.keys(moves), 'longer'].map((id) => `#${id}`));
+    }, 60_000);
+
+    it('finds a view transition that moves something, and none once the animation of its pseudo-elements is off', async () => {
+      const change = (js) => '<h1>Shop</h1><div id="card">Card</div>'
+        + `<script>addEventListener("load", () => document.startViewTransition(() => { document.getElementById("card").${js}; }));</script>`;
+      const css = '#card { view-transition-name: card; width: 100px }';
+      const moved = await motionOf(change('style.marginTop = "200px"'), css);
+      expect(moved.animations).toMatchObject([{ selector: 'html', pseudoElement: '::view-transition-group(card)', kind: 'animation', infinite: false }]);
+      expect((await judge(PERSISTS, { motion: moved })).nodes[0].message).toMatch(/^Its ::view-transition-group\(card\) still moves/);
+
+      expect(await motionOf(change('style.marginTop = "200px"'), `${css} ${reduced('::view-transition-group(*) { animation: none }')}`)).toEqual({ animations: [] });
+      // Without an override too, when it only fades from one state to the next.
+      expect(await motionOf(change('textContent = "Sold"'), css)).toEqual({ animations: [] });
+    }, 60_000);
+
+    it('puts the setting of the page back and takes its script out, also when the load fails', async () => {
+      const state = async () => {
+        await open('<p>Text</p>');
+        return page.evaluate(() => [matchMedia('(prefers-reduced-motion: no-preference)').matches, '__atelierMotion' in window]);
+      };
+      await motionOf('<p>Text</p>');
+      expect(await page.evaluate(() => '__atelierMotion' in window)).toBe(true);
+      expect(await state()).toEqual([true, false]);
+      const missing = probeMotion(page, `${address()}missing`, { limits: { motionTimeoutMs: 60_000 }, errors: [] });
+      await expect(missing).rejects.toThrow('the page answered Chromium with HTTP 404, so it was not probed');
+      expect(await state()).toEqual([true, false]);
+    }, 60_000);
+
+    it('looks at a page that loads itself again when the setting changes', async () => {
+      const body = '<p class="float" id="hero">Text</p><script>matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => location.reload());</script>';
+      // The page of the run before is still open when the setting changes.
+      for (const run of [1, 2]) expect(await moversOf(body, FLOAT), `run ${run}`).toEqual(['#hero']);
+    }, 60_000);
+
+    it('does not start in a document that is still loading', async () => {
+      await motionOf('<script>window.early = __atelierMotion.start();</script>');
+      expect(await page.evaluate(() => window.early)).toBeNull();
+    }, 60_000);
+
+    it('drops the result when the page loads itself again on the way down', async () => {
+      const body = `<p class="float">Text</p><div style="height: 5000px"></div><script>history.scrollRestoration = 'manual'; addEventListener('scroll', () => location.reload(), { once: true });</script>`;
+      await expect(motionOf(body, FLOAT)).rejects.toThrow('the page navigated while the motion probe ran, so its result was dropped');
+    }, 60_000);
+
+    it('reaches the report through the whole audit, except where data-atelier-ignore says not to', async () => {
+      const audit = (url) => auditRuntimeUx({
+        url, dynamic: true, areas: ['transitions'], write: false, brand: null, timestamp: FIXED_TS,
+        dynamicLimits: { settleMs: 100, maxTabs: 1, maxTaps: 1, maxDialogTriggers: 1, motionTimeoutMs: 60_000 },
+      });
+      const found = await audit(join(DYNAMIC_FIXTURES, 'motion', 'index.html'));
+      expect(found.raw.errors).toEqual([]);
+      expect(outcome(found, PERSISTS)).toEqual({ status: 'failed', suppressed: 1, nodes: ['#hero', '#offer'] });
+      // It is worth knowing and does not fail the audit.
+      expect(found.pass).toBe(true);
+
+      for (const path of [join(REPO_ROOT, 'plugins', 'atelier', 'examples', 'page.html'), join(FIXTURES_DIR, 'e2e', 'clean', 'index.html')]) {
+        const clean = await audit(path);
+        expect(clean.raw.errors, path).toEqual([]);
+        expect(outcome(clean, PERSISTS), path).toMatchObject({ status: 'passed', nodes: [] });
       }
     }, 120_000);
   });

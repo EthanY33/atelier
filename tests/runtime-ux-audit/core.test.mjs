@@ -514,7 +514,7 @@ describe('dynamic reporting (synthetic facts, no browser)', () => {
     expect(input.page.filePath.endsWith('index.html')).toBe(true);
     expect(input.page.root).toBeTruthy();
     expect(input.toDisplay(new URL('js/app.js', input.page.url).href)).toBe('js/app.js');
-    expect(input.limits).toEqual({ navigationTimeoutMs: 30000, dynamicTimeoutMs: 90000, settleMs: 1000, maxTabs: 12, maxTaps: 12, maxDialogTriggers: 5, maxInteractive: 500, maxKeyboardTabs: 40 });
+    expect(input.limits).toEqual({ navigationTimeoutMs: 30000, dynamicTimeoutMs: 90000, settleMs: 1000, maxTabs: 12, maxTaps: 12, maxDialogTriggers: 5, maxInteractive: 500, maxKeyboardTabs: 40, motionTimeoutMs: 5000 });
     expect(input.budgets.minTapPx).toBe(44);
     expect(typeof input.launch).toBe('function');
     expect(res.metrics.inpP75Ms).toBe(288);

@@ -3,12 +3,12 @@
 URL: index.html
 Timestamp: 2026-01-01T00:00:00.000Z
 Mode: static + dynamic (Chromium 153, Pixel 7, 4x CPU)
-Total violations: 10 rules, 14 instances (critical: 1, serious: 5, moderate: 4, minor: 0)
+Total violations: 11 rules, 18 instances (critical: 1, serious: 5, moderate: 5, minor: 0)
 Pass: no (1 critical, 5 serious)
 
 | Area | Critical | Serious | Moderate | Minor | Highlights |
 |---|---|---|---|---|---|
-| Transitions | 1 | 5 | 4 | 0 | bfcache blockers 4, view-transition gaps 7, speculation rules 2, prerender analytics 1 |
+| Transitions | 1 | 5 | 5 | 0 | bfcache blockers 4, view-transition gaps 7, speculation rules 2, prerender analytics 1 |
 
 ## 1. Transitions
 
@@ -70,7 +70,7 @@ Pass: no (1 critical, 5 serious)
   - `script[src="js/app.js"]` at js/app.js:16:3: `document.startViewTransition(() => render(id))`
     startViewTransition throws where the API is missing; guard it: if (!document.startViewTransition) { update(); return; }
 
-### Moderate (4)
+### Moderate (5)
 
 #### atelier/runtime-ux/analytics-without-prerender-guard
 - Description: Analytics send a page view at script start without checking document.prerendering, so prerendered pages that are never viewed are counted.
@@ -79,6 +79,20 @@ Pass: no (1 critical, 5 serious)
 - Instances (1):
   - `script[src="js/analytics.js"]` at js/analytics.js:3:3: `ga('send', 'pageview')`
     ga("send", "pageview") runs at script start, so prerendered pages that are never viewed are counted; send it once document.prerendering is false (prerenderingchange).
+
+#### atelier/runtime-ux/motion-persists-under-reduced-motion
+- Description: Something on the page still moves with prefers-reduced-motion: reduce, the setting of people who get dizzy or sick from motion on a screen.
+- Confidence: high
+- Help: https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/prefers-reduced-motion
+- Instances (4):
+  - `body > main > section.hero > h1` at (runtime): `animation: float 3000ms infinite`
+    It still moves under prefers-reduced-motion: reduce (animation "float", 3000 ms, endless); stop it there (animation: none), or fade it instead.
+  - `body > main > aside.promo` at (runtime): `::before animation: slide-in 400ms`
+    Its ::before still moves under prefers-reduced-motion: reduce (animation "slide-in", 400 ms); stop it there (animation: none), or fade it instead.
+  - `body > main > ul.products > li.card:nth-of-type(1)` at (runtime): `transition: transform 600ms`
+    It still moves under prefers-reduced-motion: reduce (transition on transform, 600 ms); stop it there (transition: none), or fade it instead.
+  - `body > main > ul.products > li.card:nth-of-type(2)` at (runtime): `element.animate(): margin-top 800ms`
+    It still moves under prefers-reduced-motion: reduce (element.animate() on margin-top, 800 ms); check matchMedia('(prefers-reduced-motion: reduce)') before starting it.
 
 #### atelier/runtime-ux/speculation-rules-immediate-abuse
 - Description: An immediate speculation rule matches more URLs than Chromium will prerender or prefetch at once.
@@ -115,7 +129,7 @@ None.
 ## Coverage
 
 - Resources: 1 document, 1 stylesheet, 2 scripts, 2 speculation rules blocks parsed; skipped: none; failed: none
-- Rules: 11 total; 10 failed, 0 incomplete, 0 passed, 1 not applicable, 0 skipped (dynamic only), 0 ignored, 0 errors
+- Rules: 12 total; 11 failed, 0 incomplete, 0 passed, 1 not applicable, 0 skipped (dynamic only), 0 ignored, 0 errors
 - Suppressed instances: 1
 - Dynamic findings reflect Chromium-only APIs.
 - Probe errors: none

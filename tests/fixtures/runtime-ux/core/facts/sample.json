@@ -35,5 +35,6 @@
   "reflow": { "viewport": { "width": 320, "height": 256 }, "clientWidth": 320, "scrollWidth": 320, "vertical": false, "clipped": false, "offenders": [] },
   "textSpacing": { "clipped": [] },
   "keyboard": { "stops": 4, "obscured": [], "noIndicator": [] },
+  "motion": { "animations": [] },
   "errors": []
 }

@@ -506,6 +506,13 @@
       "status": "passed"
     },
     {
+      "id": "atelier/runtime-ux/motion-persists-under-reduced-motion",
+      "area": "transitions",
+      "severity": "moderate",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
       "id": "atelier/runtime-ux/mouse-and-touch-pair",
       "area": "inp",
       "severity": "minor",

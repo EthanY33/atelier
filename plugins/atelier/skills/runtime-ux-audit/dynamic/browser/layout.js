@@ -4,15 +4,17 @@
  * without running it, window.__atelierLayout, the page side of the two layout
  * probes:
  *
+ *   start()     once the page has loaded: the other three are about this document
  *   overflow()  px of the page past its viewport, to tell when a resize has settled
  *   reflow()    what makes the page wider than its viewport (WCAG 1.4.10)
  *   spacing()   the boxes that cut text off once the WCAG 1.4.12 text spacing
  *               applies
  *
- * The first two only read. spacing() measures, adds a constructed stylesheet (a
- * Content-Security-Policy that blocks style elements does not block it),
- * measures again and takes the sheet out. Content inside shadow roots is not
- * looked at. The global is non-enumerable.
+ * start() returns null in a document that is still loading, and the others in
+ * one that it was not called in. Only spacing() changes anything: it measures,
+ * adds a constructed stylesheet (a Content-Security-Policy that blocks style
+ * elements does not block it), measures again and takes the sheet out. Content
+ * inside shadow roots is not looked at. The global is non-enumerable.
  */
 (() => {
   'use strict';
@@ -79,6 +81,13 @@
   function textRect(node) {
     range.selectNodeContents(node);
     return textRectOf.call(range);
+  }
+
+  let started = false;
+  function start() {
+    if (document.readyState !== 'complete') return null;
+    started = true;
+    return true;
   }
 
   // ---- reflow ----
@@ -161,11 +170,13 @@
   }
 
   function overflow() {
+    if (!started) return null;
     const { clientWidth, scrollWidth } = widths();
     return scrollWidth - clientWidth;
   }
 
   function reflow() {
+    if (!started) return null;
     const { clientWidth, scrollWidth, clipped, rtl } = widths();
     const vertical = gcs(document.body || document.documentElement).writingMode !== 'horizontal-tb';
     const past = (r) => {
@@ -211,6 +222,7 @@
   });
 
   async function spacing() {
+    if (!started) return null;
     // Overflow set on body goes to the viewport while html keeps the default.
     const root = document.documentElement;
     const screenBox = gcs(root).overflow === 'visible' ? document.body : root;
@@ -276,7 +288,7 @@
   }
 
   Object.defineProperty(window, '__atelierLayout', {
-    value: Object.freeze({ overflow, reflow, spacing }),
+    value: Object.freeze({ start, overflow, reflow, spacing }),
     enumerable: false,
     writable: false,
     configurable: false,

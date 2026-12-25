@@ -11,11 +11,11 @@
  *              (WCAG 2.4.7). True once focus is back where it has been.
  *   results()  what the walk found
  *
- * In a document that start() was not called in, the other two return null.
- * start() adds a constructed stylesheet that stops smooth scrolling,
- * transitions and animations, and leaves it there. Nothing else changes the
- * page. What a closed shadow root holds is not seen. The global is
- * non-enumerable.
+ * start() returns null in a document that is still loading, and the other two
+ * in one that it was not called in. It adds a constructed stylesheet that stops
+ * smooth scrolling, transitions and animations, and leaves it there. Nothing
+ * else changes the page. What a closed shadow root holds is not seen. The
+ * global is non-enumerable.
  */
 (() => {
   'use strict';
@@ -281,10 +281,12 @@
   }
 
   function start() {
+    if (document.readyState !== 'complete') return null;
     const sheet = new Sheet();
     sheet.replaceSync(AT_ONCE);
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
     stops = new Map();
+    return true;
   }
 
   async function visit() {

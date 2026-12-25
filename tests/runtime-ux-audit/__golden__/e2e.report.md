@@ -94,5 +94,5 @@ None.
 ## Coverage
 
 - Resources: 1 document, 1 stylesheet, 3 scripts, 1 manifest parsed; skipped: none; failed: none
-- Rules: 69 total; 7 failed, 0 incomplete, 32 passed, 20 not applicable, 10 skipped (dynamic only), 0 ignored, 0 errors
+- Rules: 70 total; 7 failed, 0 incomplete, 32 passed, 20 not applicable, 11 skipped (dynamic only), 0 ignored, 0 errors
 - Suppressed instances: 0

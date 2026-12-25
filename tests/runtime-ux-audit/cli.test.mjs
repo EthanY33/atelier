@@ -125,8 +125,8 @@ describe('CLI', () => {
       expect(md).toContain('Mode: static + dynamic');
       expect(md).toContain('Dynamic findings reflect Chromium-only APIs.');
       const { rules } = JSON.parse(readFileSync(join(dir, 'out', 'ux-raw.json'), 'utf8'));
-      const layout = rules.filter((rule) => /reflow-horizontal-scroll-at-320|text-spacing-clips-content/.test(rule.id));
-      expect(layout.map((rule) => rule.status)).toEqual(['passed', 'passed']);
+      const measured = rules.filter((rule) => /reflow-horizontal-scroll-at-320|text-spacing-clips-content|motion-persists-under-reduced-motion/.test(rule.id));
+      expect(measured.map((rule) => rule.status)).toEqual(['passed', 'passed', 'passed']);
       // The page has nothing that takes focus.
       const keyboard = rules.filter((rule) => /focus-obscured-by-fixed-element|no-visible-focus-indicator/.test(rule.id));
       expect(keyboard.map((rule) => rule.status)).toEqual(['notApplicable', 'notApplicable']);

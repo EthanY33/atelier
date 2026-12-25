@@ -110,16 +110,16 @@ The `$schema` line gives you autocomplete and validation in VS Code and other JS
   <img alt="runtime-ux-audit pipeline: target, collect, parse, rules in four areas, report. An opt-in dynamic pass in Chromium adds computed-style, INP, long-animation-frame and bfcache checks." src="docs/assets/runtime-ux-dark.webp" width="100%">
 </picture>
 
-Accessibility audits tell you whether a page is *correct*. `runtime-ux-audit` tells you whether it *feels* right: how it transitions, how fast it answers input, how its dialogs and popovers behave, and how it holds up on a phone. 69 rules across four areas, each with a detection written down in the [spec](docs/specs/runtime-ux-audit.md) and a fixture that must trigger it and one that must not.
+Accessibility audits tell you whether a page is *correct*. `runtime-ux-audit` tells you whether it *feels* right: how it transitions, how fast it answers input, how its dialogs and popovers behave, and how it holds up on a phone. 70 rules across four areas, each with a detection written down in the [spec](docs/specs/runtime-ux-audit.md) and a fixture that must trigger it and one that must not.
 
 | Area | Catches, for example |
 |---|---|
-| **transitions** | `unload` handlers that evict the page from the back/forward cache, view transitions without a reduced-motion guard |
+| **transitions** | `unload` handlers that evict the page from the back/forward cache, view transitions without a reduced-motion guard, animations that keep moving with reduced motion on |
 | **inp** | non-passive scroll and touch listeners, `setTimeout(fn, 0)` used as a yield, forced layout inside click handlers |
 | **panels** | `z-index: 9999` layers, `<div role="dialog">` where `<dialog>` would do, `backdrop-filter` over a playing video, controls that a sticky header hides while they have focus |
 | **mobile** | `100vh` without a `dvh` fallback, safe-area insets without `viewport-fit=cover`, tap targets under 24px, pages that scroll sideways at 320px |
 
-The static pass parses HTML, CSS and JS without executing anything and finishes in seconds, so it belongs on every pull request. Add `--dynamic` to load the page in Chromium as a Pixel 7 with a 4x CPU throttle, script interactions, estimate INP from the Event Timing API, probe the back/forward cache, check the layout at 320px wide and with the WCAG text spacing, and press Tab through the page to see where keyboard focus lands. Budgets come from `targets`, `motion` and `surfaces` in your brand file, with Core Web Vitals and WCAG 2.2 defaults.
+The static pass parses HTML, CSS and JS without executing anything and finishes in seconds, so it belongs on every pull request. Add `--dynamic` to load the page in Chromium as a Pixel 7 with a 4x CPU throttle, script interactions, estimate INP from the Event Timing API, probe the back/forward cache, check the layout at 320px wide and with the WCAG text spacing, press Tab through the page to see where keyboard focus lands, and look for what still moves with reduced motion on. Budgets come from `targets`, `motion` and `surfaces` in your brand file, with Core Web Vitals and WCAG 2.2 defaults.
 
 ## Use it in CI
 

@@ -22,6 +22,7 @@ export const DYNAMIC_LIMITS = Object.freeze({
   maxDialogTriggers: 5,
   maxInteractive: 500,
   maxKeyboardTabs: 40,
+  motionTimeoutMs: 5000,
 });
 
 /** 'no-unload-handler' or the full id -> 'atelier/runtime-ux/no-unload-handler'. */
@@ -142,9 +143,9 @@ The static pass parses HTML, CSS and JS and never runs page code.
 
 Options:
   --dynamic                 also load the page in Chromium (Pixel 7, 4x CPU) to
-                            estimate INP, probe bfcache, dialogs, tap targets
-                            and keyboard focus, and check reflow at 320px and
-                            text spacing
+                            estimate INP, probe bfcache, dialogs, tap targets,
+                            keyboard focus and reduced motion, and check
+                            reflow at 320px and text spacing
   --brand <path>            brand.json with motion, surfaces and targets budgets
                             (default: ./.atelier/brand.json when it exists)
   --no-brand                do not load ./.atelier/brand.json
