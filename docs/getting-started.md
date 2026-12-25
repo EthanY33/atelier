@@ -169,8 +169,11 @@ jobs:
 | `brand` | none | Path to a brand.json whose `targets`, `motion` and `surfaces` set the budgets |
 | `root` | the HTML file's folder | Folder whose files a local page may load. Set it to the build folder when pages load `../` assets, or the audits skip those files. Ignored for http(s) targets |
 | `out` | `atelier-reports` | Report directory; the `report-dir` output points to it |
+| `annotations` | `true` | Show each failed rule as an error or a warning on the pull request and in the log. Only `false` turns this off |
 
 The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise, installs the plugin's dependencies and Chromium, then writes `<out>/a11y/` and `<out>/ux/`. The job summary starts with a table of the counts and the result of each audit, followed by both reports. A long report is cut there to stay under GitHub's 1 MiB limit, and the summary names the full file. The step fails with the highest exit code of the audits it ran. It is tested on `ubuntu-latest`.
+
+Each annotation is one failed rule with its first element and a help link: an error for a critical or serious rule, a warning for a moderate one. Minor rules and findings that need review are only in the reports. GitHub shows at most 10 errors and 10 warnings per step; when there are more, a notice counts the rules left out. When the page is a file in the workspace, annotations name the file, and most runtime UX ones the line too, so GitHub can show them in the diff of a pull request that changes the file. For a built page that is not committed, they are in the run's list of annotations and in the log.
 
 Give the step an `id` to use its outputs in later steps:
 

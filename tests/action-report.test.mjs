@@ -5,8 +5,8 @@
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSummary, main } from '../plugins/atelier/scripts/action-report.mjs';
 import { main as uxCli } from '../plugins/atelier/skills/runtime-ux-audit/index.mjs';
@@ -41,11 +41,14 @@ function writeReport(audit, raw, markdown) {
 function report(env) {
   const files = { GITHUB_OUTPUT: join(tmp, 'output'), GITHUB_STEP_SUMMARY: join(tmp, 'summary') };
   for (const f of Object.values(files)) writeFileSync(f, '');
+  let stdout = '';
   let stderr = '';
-  const code = main({ OUT: out, A11Y_CODE: '', UX_CODE: '', ...env, ...files }, { stderr: { write: (s) => { stderr += s; } } });
+  const io = { stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } } };
+  const code = main({ OUT: out, TARGET: 'page.html', ROOT: '', A11Y_CODE: '', UX_CODE: '', GITHUB_WORKSPACE: tmp, ...env, ...files }, io);
   const lines = readFileSync(files.GITHUB_OUTPUT, 'utf8').split('\n').filter(Boolean);
   return {
     code,
+    stdout,
     stderr,
     outputs: Object.fromEntries(lines.map((l) => l.split('='))),
     summary: readFileSync(files.GITHUB_STEP_SUMMARY, 'utf8'),
@@ -166,5 +169,139 @@ describe('summary size', () => {
   it('drops a single line too long to fit rather than part of it', () => {
     const summary = buildSummary([ux(`# Only\n\n${'x'.repeat(2e6)}\n`)]);
     expect(summary).toMatch(/\n# Only\n\n\nThe report was cut here[^\n]*`reports\/ux\/ux-report\.md`\.\n$/);
+  });
+});
+
+/**
+ * Read a workflow command the way the Actions runner does. The patterns allow
+ * no raw colon in the properties and no raw comma in a value.
+ */
+function decode(line) {
+  const [, level, properties, message] = /^::(error|warning|notice) ([^:]*)::(.*)$/.exec(line) ?? [];
+  if (!level) throw new Error(`not a workflow command: ${line}`);
+  const unescape = (text) => text.replace(/%(0D|0A|3A|2C|25)/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+  const pairs = properties.split(',').map((pair) => /^(file|line|title)=(.+)$/.exec(pair).slice(1));
+  return { level, message: unescape(message), ...Object.fromEntries(pairs.map(([key, value]) => [key, unescape(value)])) };
+}
+
+describe('annotations', () => {
+  const uxRule = (name, severity, node = {}, extra = {}) => ({
+    ruleId: `atelier/runtime-ux/${name}`,
+    severity,
+    description: `About ${name}.`,
+    helpUrl: `https://web.dev/${name}`,
+    nodes: [{ selector: `#${name}`, snippet: '', location: 'page.html:1:1', ...node }],
+    ...extra,
+  });
+  /** Write a report for each audit that has violations and return the decoded annotations. */
+  function annotate({ a11y, ux }, env = {}) {
+    if (a11y) writeReport('a11y', { violations: a11y, incomplete: [axeRule('needs-review', 'critical')] }, '# a11y\n');
+    if (ux) writeReport('ux', { ...uxRaw(), violations: ux, incomplete: [uxRule('needs-review', 'critical')] }, '# ux\n');
+    const r = report({ A11Y_CODE: a11y ? '1' : '', UX_CODE: ux ? '1' : '', ...env });
+    expect(r.stderr).toBe('');
+    expect(r.stdout === '' || r.stdout.endsWith('\n')).toBe(true);
+    return r.stdout.split(/[\r\n]+/).filter(Boolean).map(decode);
+  }
+
+  it('name the rule, its help, severity, number of instances, first selector and help page', () => {
+    const [axe, ux] = annotate({
+      a11y: [{ ...axeRule('image-alt', 'critical', 3), nodes: [{ target: ['iframe', ['#host', 'img']] }, { target: ['a'] }, { target: ['b'] }] }],
+      ux: [uxRule('no-unload-handler', 'serious', {}, { nodesTruncated: 4 })],
+    });
+    expect(axe).toEqual({
+      level: 'error',
+      title: 'image-alt',
+      message: 'Help for image-alt (image-alt, critical, 3 instances). First: iframe >>frame>> #host >>> img. Help: https://dequeuniversity.com/rules/axe/4.13/image-alt',
+    });
+    expect(ux).toEqual({
+      level: 'error',
+      title: 'atelier/runtime-ux/no-unload-handler',
+      message: 'About no-unload-handler (atelier/runtime-ux/no-unload-handler, serious, 5 instances). First: #no-unload-handler. Help: https://web.dev/no-unload-handler',
+    });
+  });
+
+  it('come one per rule, worst first and accessibility before runtime UX, without minor rules', () => {
+    const list = annotate({
+      a11y: [axeRule('a-minor', 'minor'), axeRule('a-unrated', null), axeRule('a-moderate', 'moderate', 40), axeRule('a-serious', 'serious', 40), axeRule('a-critical', 'critical')],
+      ux: [uxRule('u-minor', 'minor'), uxRule('u-moderate', 'moderate'), uxRule('u-serious', 'serious'), uxRule('u-critical', 'critical')],
+    });
+    expect(list.map((a) => `${a.level} ${a.title.split('/').pop()}`)).toEqual([
+      'error a-critical', 'error u-critical', 'error a-serious', 'error u-serious', 'warning a-moderate', 'warning u-moderate', 'warning a-unrated',
+    ]);
+    expect(list.at(-1).message).toContain('(a-unrated, unrated, 1 instance)');
+  });
+
+  it('stop at 10 errors and 10 warnings, and one notice counts the rules left out', () => {
+    const rules = (make, severity, n) => Array.from({ length: n }, (_, i) => make(`${severity}-${i}`, severity));
+    const list = annotate({
+      a11y: [...rules(axeRule, 'serious', 12), ...rules(axeRule, 'moderate', 9)],
+      ux: [...rules(uxRule, 'serious', 3), ...rules(uxRule, 'moderate', 6)],
+    });
+    expect(list.map((a) => a.level)).toEqual([...Array(10).fill('error'), ...Array(10).fill('warning'), 'notice']);
+    expect(list.at(-1).message).toMatch(/^10 failed rules were left out/);
+    for (const audit of ['a11y', 'ux']) expect(list.at(-1).message).toContain(join(out, audit, `${audit}-report.md`));
+
+    const full = annotate({ a11y: [...rules(axeRule, 'serious', 10), ...rules(axeRule, 'moderate', 10)] });
+    expect(full.map((a) => a.level)).toEqual([...Array(10).fill('error'), ...Array(10).fill('warning')]);
+  });
+
+  it('keep text from the page inside its own command', () => {
+    const hostile = ['a\n::error::b', 'a\r\nb', '%0A::warning::b', 'a:hover, b::before', '::stop-commands::x', '##[error]x', '100%25'];
+    const list = annotate({
+      // As the rule id too, which goes in a property.
+      a11y: hostile.map((text) => ({ ...axeRule(text, 'serious'), nodes: [{ target: [text] }] })),
+      ux: hostile.slice(0, 3).map((text) => uxRule('x', 'serious', { selector: text, location: `${text}:1:1` })),
+    });
+    expect(list.map((a) => a.title)).toEqual([...hostile, ...Array(3).fill('atelier/runtime-ux/x')]);
+    list.forEach((a, i) => expect(a.message).toContain(`First: ${hostile[i % 7].replace(/\s+/g, ' ')}. Help: `));
+
+    const [long] = annotate({ ux: [uxRule('long', 'serious', { selector: 'x'.repeat(5000) })] });
+    expect(long.message).toContain(`First: ${'x'.repeat(197)}.... Help: `);
+  });
+
+  describe('file and line', () => {
+    let workspace;
+    beforeEach(() => {
+      workspace = join(tmp, 'repo');
+      for (const f of ['repo/dist/index.html', 'repo/dist/en/index.html', 'repo/dist/js/app.js', 'repo/dist/js/a,b%0A.js', 'outside.html']) {
+        mkdirSync(dirname(join(tmp, f)), { recursive: true });
+        writeFileSync(join(tmp, f), '');
+      }
+    });
+    const place = (location, env) => {
+      const [{ file, line }] = annotate({ ux: [uxRule('x', 'serious', { location })] }, { GITHUB_WORKSPACE: workspace, TARGET: 'dist/index.html', ...env });
+      return { file, line };
+    };
+
+    it('follow a runtime UX location from the root of the page to the workspace', () => {
+      const app = { file: 'dist/js/app.js', line: '23' };
+      expect(place('js/app.js:23:3')).toEqual(app);
+      expect(place('js/app.js:23:3', { TARGET: 'dist/en/index.html', ROOT: 'dist' })).toEqual(app);
+      expect(place('js/app.js:23:3', { TARGET: pathToFileURL(join(workspace, 'dist', 'index.html')).href })).toEqual(app);
+      expect(place('js/app.js:23:3', { TARGET: join(workspace, 'dist', 'index.html') })).toEqual(app);
+      expect(place('js/a,b%0A.js:1:9')).toEqual({ file: 'dist/js/a,b%0A.js', line: '1' });
+    });
+
+    it('fall back to the page, without a line, for any other location', () => {
+      for (const location of ['(rendered DOM)', '(runtime)', '(response headers)', 'index.html', 'js/missing.js:4:1', 'js:4:1', '../../outside.html:4:1', 'https://cdn.example.com/x.js:1:2']) {
+        expect(place(location), location).toEqual({ file: 'dist/index.html', line: undefined });
+      }
+      const [axe] = annotate({ a11y: [axeRule('image-alt', 'critical')] }, { GITHUB_WORKSPACE: workspace, TARGET: 'dist/index.html' });
+      expect(axe).toMatchObject({ file: 'dist/index.html' });
+      expect(axe).not.toHaveProperty('line');
+    });
+
+    it('stay empty for a page that is not a file in the workspace', () => {
+      const none = { file: undefined, line: undefined };
+      for (const env of [{ TARGET: 'https://example.com/' }, { TARGET: '../outside.html' }, { TARGET: 'gone.html' }, { TARGET: 'file:///%' }, { GITHUB_WORKSPACE: undefined }]) {
+        expect(place('js/app.js:23:3', env), JSON.stringify(env)).toEqual(none);
+      }
+    });
+  });
+
+  it('print nothing when the input is false', () => {
+    const findings = { a11y: [axeRule('image-alt', 'critical')] };
+    expect(annotate(findings, { ANNOTATIONS: 'false' })).toEqual([]);
+    for (const value of ['true', '', 'no']) expect(annotate(findings, { ANNOTATIONS: value })).toHaveLength(1);
   });
 });

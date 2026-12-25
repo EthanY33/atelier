@@ -21,7 +21,7 @@ Covered:
 
 Not covered (may change in any release; the CHANGELOG lists each change):
 
-- Human-readable text: `--help` output, progress lines, warning and error message wording, the layout of `a11y-report.md` and `ux-report.md`, and the GitHub Action's job summary. Match errors on `err.code`, not on the message.
+- Human-readable text: `--help` output, progress lines, warning and error message wording, the layout of `a11y-report.md` and `ux-report.md`, and the GitHub Action's job summary and annotations. Match errors on `err.code`, not on the message.
 - Which pages pass an audit. Minor releases may add runtime-ux rules, any release may tune a rule's detection or severity to cut false positives, and a dependency upgrade may add axe-core rules. A page that passes on 1.0 can fail on a later 1.x. To keep a CI gate fixed, pin an exact release (`EthanY33/atelier@v1.0.0`) instead of `@v1`.
 - Byte-exact output. Images, cards and videos can differ across releases as sharp, libvips, Chromium and ffmpeg change.
 - Exports and files not on this page: modules under a skill's `lib/`, `rules/`, `dynamic/` or `emitters/` folders, `USAGE` strings, test hooks, `scripts/action-report.mjs`, `scripts/run-demo.mjs` and the layout of `atelier demo` output.
@@ -459,6 +459,7 @@ Exit codes: 0 no critical or serious findings; 1 critical or serious findings; 2
 | `brand` | none | `--brand` of `atelier ux`, which reads `./.atelier/brand.json` without it |
 | `root` | the HTML file's folder | `--root` of both audits |
 | `out` | `atelier-reports` | Report folder. The audits write into `<out>/a11y/` and `<out>/ux/`. |
+| `annotations` | `true` | Print an annotation for each failed rule. Only `false` turns this off. |
 
 | Output | Meaning |
 |---|---|
@@ -473,6 +474,8 @@ Exit codes: 0 no critical or serious findings; 1 critical or serious findings; 2
 Outputs are strings. The counts are those on each CLI's `Violations:` line. An audit that was not selected or exited 2 leaves its counts empty, not `0`, and `violations-total` is empty when no audit finished.
 
 The job summary holds a table of the counts and results, then the reports of this run, at most 900,000 bytes in all. A report that does not fit is cut, and the summary names the full file.
+
+An annotation is an `::error` for a critical or serious rule and a `::warning` for a moderate one or an axe rule without an impact. Minor rules and "Needs review" entries get none. At most 10 errors and 10 warnings are printed, critical rules first, because GitHub shows no more per step, and one `::notice` counts the rules left out. When `target` is a file in the workspace, an annotation names the file its first element is in, relative to the workspace, and the line when runtime-ux-audit knows it. Annotations do not change the exit code.
 
 ## Shared library
 

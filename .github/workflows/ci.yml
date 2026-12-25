@@ -180,6 +180,8 @@ jobs:
           target: bad-fixture/bad.html
           audits: a11y
           out: leg-bad-page
+          # On, every pull request here would show two errors that are not its own.
+          annotations: 'false'
 
       - name: Action with an unknown audit name
         id: leg-bogus

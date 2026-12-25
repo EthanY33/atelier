@@ -88,7 +88,7 @@ const STUB_CLI = `import { mkdirSync, writeFileSync } from 'node:fs';
 const [audit, , , out] = process.argv.slice(2);
 const code = Number(process.env[audit === 'a11y' ? 'STUB_A11Y' : 'STUB_UX'] ?? 0);
 const raw = {
-  a11y: { violations: code ? [{ id: 'image-alt', impact: 'critical', nodes: [{ target: ['img'] }] }] : [] },
+  a11y: { violations: code ? [{ id: 'image-alt', impact: 'critical', help: 'Images need text', helpUrl: 'https://example.com', nodes: [{ target: ['img'] }] }] : [] },
   ux: { summary: { rules: { critical: 0, serious: code, moderate: 1, minor: 0 } }, violations: [] },
 };
 console.log('ran ' + process.argv.slice(2).join(' '));
@@ -141,6 +141,8 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
         BRAND: '',
         ROOT: '',
         OUT: 'out',
+        ANNOTATIONS: 'true',
+        GITHUB_WORKSPACE: cwd,
         ...env,
       },
     });
@@ -194,6 +196,14 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
     });
     expect(broke.summary).toContain('| Accessibility | | | | | could not run, see the step log |');
     expect(found.stdout + broke.stdout).not.toContain('::warning::');
+  });
+
+  it('prints annotations unless the input is false, with the same exit code', () => {
+    for (const [value, lines] of [['true', 1], ['false', 0]]) {
+      const r = run('a11y', { STUB_A11Y: '1', ANNOTATIONS: value });
+      expect(r.status).toBe(1);
+      expect(r.stdout.match(/^::error title=image-alt::.*$/gm) ?? []).toHaveLength(lines);
+    }
   });
 
   it('keeps the exit code of the audits when the report script crashes', () => {

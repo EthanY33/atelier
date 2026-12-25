@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - GitHub Action: new outputs `exit-code`, `a11y-critical`, `a11y-serious`, `ux-critical`, `ux-serious` and `violations-total`, so a later step can tell findings (1) from an audit that could not run (2) and use the counts without parsing the reports. The counts are failed rules, as on the CLI's `Violations:` line, and empty for an audit that was not selected or could not run. `docs/api.md` now covers the Action's inputs and outputs.
+- GitHub Action: each failed rule now shows as an annotation on the pull request and in the log, with its first element, a help link and, for a page in the workspace, the file and often the line. Critical and serious rules are errors, moderate ones are warnings, and minor ones stay in the report. GitHub shows at most 10 errors and 10 warnings per step, so a notice counts the rest. This is on by default; the new input `annotations: false` turns it off. Exit codes do not change.
 
 ### Changed
 

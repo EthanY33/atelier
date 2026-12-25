@@ -1,27 +1,36 @@
 /**
  * action-report.mjs: what the GitHub Action says about its audits besides the
  * exit code. action.yml runs it after the audits; it writes the count outputs
- * and the job summary. It has no say in whether the job passes.
+ * and the job summary, and prints the annotations. It has no say in whether
+ * the job passes.
  *
  * Environment:
- *   OUT                                  the Action's report folder
+ *   OUT, TARGET, ROOT, ANNOTATIONS       the Action's inputs of those names
  *   A11Y_CODE, UX_CODE                   the exit code of each audit in this
  *                                        run, empty when it was not selected
  *   GITHUB_OUTPUT, GITHUB_STEP_SUMMARY   the files GitHub reads after the step
+ *   GITHUB_WORKSPACE                     the folder annotation paths start from
  */
-import { appendFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { isMain } from '../lib/cli.mjs';
 import { readJsonFile, readTextFile } from '../lib/io.mjs';
 import { formatError } from '../lib/preflight.mjs';
-import { groupByImpact, mdCodeSpan } from '../skills/accessibility-design-audit/index.mjs';
+import { formatTarget, groupByImpact, mdCodeSpan } from '../skills/accessibility-design-audit/index.mjs';
+import { isInside, safeRealpath } from '../skills/runtime-ux-audit/lib/url.mjs';
 
 /** The most bytes the job summary may take. GitHub drops one over 1 MiB. */
 const SUMMARY_LIMIT = 900_000;
+/** GitHub shows at most this many errors per step, and as many warnings. */
+const MAX_PER_LEVEL = 10;
+/** Longest selector in an annotation: the page chooses it. */
+const MAX_SELECTOR = 200;
 
 // count() gives failed rules, not elements: the numbers on the CLI's
 // Violations line, and a total that adds the axe rules without an impact.
+// findings() gives one entry per failed rule, with the first element it hit.
 const AUDITS = [
   {
     id: 'a11y',
@@ -30,6 +39,14 @@ const AUDITS = [
       const { critical, serious, moderate, minor, all } = groupByImpact(raw.violations);
       return { critical: critical.length, serious: serious.length, moderate: moderate.length, minor: minor.length, total: all.length };
     },
+    findings: (raw) => raw.violations.map((v) => ({
+      rule: v.id,
+      severity: v.impact ?? 'unrated',
+      help: v.help,
+      helpUrl: v.helpUrl,
+      instances: v.nodes.length,
+      selector: formatTarget(v.nodes[0]?.target).selector,
+    })),
   },
   {
     id: 'ux',
@@ -38,6 +55,15 @@ const AUDITS = [
       const { critical, serious, moderate, minor } = raw.summary.rules;
       return { critical, serious, moderate, minor, total: critical + serious + moderate + minor };
     },
+    findings: (raw) => raw.violations.map((v) => ({
+      rule: v.ruleId,
+      severity: v.severity,
+      help: v.description,
+      helpUrl: v.helpUrl,
+      instances: v.nodes.length + (v.nodesTruncated ?? 0),
+      selector: v.nodes[0].selector,
+      location: v.nodes[0].location,
+    })),
   },
 ];
 
@@ -47,14 +73,16 @@ const AUDITS = [
  * @param {string} out - the report folder
  * @param {Record<string, string|undefined>} codes - exit code per audit id, empty when not selected
  * @returns {Array<{ id: string, name: string, reportPath: string, failed?: boolean,
- *   counts?: { critical: number, serious: number, moderate: number, minor: number, total: number }, report?: string }>}
+ *   counts?: { critical: number, serious: number, moderate: number, minor: number, total: number },
+ *   findings?: Array<{ rule: string, severity: string, help: string, helpUrl: string, instances: number, selector: string, location?: string }>,
+ *   report?: string }>}
  */
 export function readAudits(out, codes) {
-  return AUDITS.filter(({ id }) => codes[id]).map(({ id, name, count }) => {
+  return AUDITS.filter(({ id }) => codes[id]).map(({ id, name, count, findings }) => {
     const reportPath = join(out, id, `${id}-report.md`);
     if (codes[id] !== '0' && codes[id] !== '1') return { id, name, reportPath };
     const raw = readJsonFile(join(out, id, `${id}-raw.json`));
-    return { id, name, reportPath, failed: codes[id] === '1', counts: count(raw), report: readTextFile(reportPath) };
+    return { id, name, reportPath, failed: codes[id] === '1', counts: count(raw), findings: findings(raw), report: readTextFile(reportPath) };
   });
 }
 
@@ -113,16 +141,96 @@ export function buildSummary(audits) {
   return head + reports.map((a) => parts.get(a)).join('');
 }
 
+// Selectors and file names come from the page. Escaped as GitHub's runner
+// decodes them, they cannot end their property, the command or the line.
+const escapeMessage = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+const escapeProperty = (s) => escapeMessage(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
+
+/** One workflow command, as a line. */
+function command(name, properties, message) {
+  const list = Object.entries(properties).map(([key, value]) => `${key}=${escapeProperty(value)}`);
+  return `::${name} ${list.join(',')}::${escapeMessage(message)}\n`;
+}
+
+/** `path` relative to the workspace with forward slashes, or null when it is not a file in there. */
+function workspaceFile(path, workspace) {
+  const top = safeRealpath(workspace);
+  const file = safeRealpath(path);
+  if (!top || !file || !isInside(top, file) || !statSync(file).isFile()) return null;
+  return relative(top, file).split(sep).join('/');
+}
+
+/** The audited page as a path, or null when the target is not a local file. */
+function pagePath(target, workspace) {
+  // A scheme has two characters or more: C:\page.html is a path.
+  if (!/^[a-z][a-z0-9+.-]+:/i.test(target)) return resolve(workspace, target);
+  try {
+    return fileURLToPath(target);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The file and line an annotation points at: none unless the page is a file in
+ * the workspace. A runtime UX location reads path:line:column, with the path
+ * relative to the root of the page. Any other location, and an accessibility
+ * finding, which has none, gets the page itself.
+ */
+function annotationFile(location, { target, root, workspace }) {
+  const page = workspace ? pagePath(target, workspace) : null;
+  const pageFile = page && workspaceFile(page, workspace);
+  if (!pageFile) return {};
+  const [, path, line] = /^(.+):(\d+):\d+$/.exec(location ?? '') ?? [];
+  const file = path && workspaceFile(resolve(root ? resolve(workspace, root) : dirname(page), path), workspace);
+  return file ? { file, line } : { file: pageFile };
+}
+
+/**
+ * One workflow command per failed rule, worst first: an error for critical and
+ * serious rules, a warning for moderate and unrated ones, nothing for minor
+ * ones. When there are more than GitHub shows, a notice counts the rest.
+ * @param {ReturnType<typeof readAudits>} audits
+ * @param {{ target: string, root?: string, workspace?: string }} page
+ * @returns {string}
+ */
+export function buildAnnotations(audits, page) {
+  const findings = audits.flatMap((a) => (a.findings ?? []).map((f) => ({ ...f, reportPath: a.reportPath })));
+  const lines = [];
+  const left = [];
+  for (const [level, severities] of [['error', ['critical', 'serious']], ['warning', ['moderate', 'unrated']]]) {
+    const ranked = severities.flatMap((s) => findings.filter((f) => f.severity === s));
+    for (const f of ranked.slice(0, MAX_PER_LEVEL)) {
+      const selector = f.selector.replace(/\s+/g, ' ').trim();
+      const first = selector.length > MAX_SELECTOR ? `${selector.slice(0, MAX_SELECTOR - 3)}...` : selector;
+      // The rule is in the message too, because the log leaves out the title.
+      const facts = `${f.rule}, ${f.severity}, ${f.instances} instance${f.instances === 1 ? '' : 's'}`;
+      lines.push(command(level, { ...annotationFile(f.location, page), title: f.rule },
+        `${f.help.replace(/\.$/, '')} (${facts}). First: ${first}. Help: ${f.helpUrl}`));
+    }
+    left.push(...ranked.slice(MAX_PER_LEVEL));
+  }
+  if (left.length) {
+    const reports = [...new Set(left.map((f) => f.reportPath))].join(' and ');
+    lines.push(command('notice', { title: 'atelier' },
+      `${left.length} failed rule${left.length === 1 ? ' was' : 's were'} left out, because GitHub shows at most ${MAX_PER_LEVEL} errors and ${MAX_PER_LEVEL} warnings per step. See ${reports}.`));
+  }
+  return lines.join('');
+}
+
 /**
  * @param {NodeJS.ProcessEnv} [env]
- * @param {{ stderr?: { write(s: string): unknown } }} [io]
+ * @param {{ stdout?: { write(s: string): unknown }, stderr?: { write(s: string): unknown } }} [io]
  * @returns {number} 0, or 2 when a report could not be read or a result not written.
  */
-export function main(env = process.env, { stderr = process.stderr } = {}) {
+export function main(env = process.env, { stdout = process.stdout, stderr = process.stderr } = {}) {
   try {
     const audits = readAudits(env.OUT, { a11y: env.A11Y_CODE, ux: env.UX_CODE });
     appendFileSync(env.GITHUB_OUTPUT, buildOutputs(audits));
     appendFileSync(env.GITHUB_STEP_SUMMARY, buildSummary(audits));
+    if (env.ANNOTATIONS !== 'false') {
+      stdout.write(buildAnnotations(audits, { target: env.TARGET, root: env.ROOT, workspace: env.GITHUB_WORKSPACE }));
+    }
     return 0;
   } catch (err) {
     stderr.write(`${formatError(err)}\n`);

@@ -24,6 +24,9 @@ inputs:
   out:
     description: Directory for the reports.
     default: atelier-reports
+  annotations:
+    description: Show each failed rule as an error or a warning on the pull request and in the log. Only the value false turns this off.
+    default: 'true'
 
 outputs:
   report-dir:
@@ -90,6 +93,7 @@ runs:
         BRAND: ${{ inputs.brand }}
         ROOT: ${{ inputs.root }}
         OUT: ${{ inputs.out }}
+        ANNOTATIONS: ${{ inputs.annotations }}
       run: |
         set -u
         cli="$GITHUB_ACTION_PATH/plugins/atelier/bin/atelier"
@@ -133,5 +137,5 @@ runs:
         fi
         # Only the audits decide the exit code, not this report on them.
         A11Y_CODE="$a11y_code" UX_CODE="$ux_code" node "$GITHUB_ACTION_PATH/plugins/atelier/scripts/action-report.mjs" ||
-          echo "::warning::atelier could not write the count outputs and the job summary; see the step log. The result of the audits stands."
+          echo "::warning::atelier could not write the counts, the job summary or the annotations; see the step log. The result of the audits stands."
         finish "$status"

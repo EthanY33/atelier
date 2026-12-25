@@ -25,7 +25,7 @@ plugins/atelier/                    the plugin: the only directory users receive
   schemas/                          brand.schema.json, ux-audit.schema.json
   examples/                         fixtures for `atelier demo`
   scripts/run-demo.mjs              the demo pipeline
-  scripts/action-report.mjs         the GitHub Action's outputs and job summary
+  scripts/action-report.mjs         the GitHub Action's outputs, job summary and annotations
 tests/                              Vitest suites (not shipped)
 scripts/                            repo tooling: schema lint, version check, install smoke test
 action.yml                          the GitHub Action wrapper around the two audits
