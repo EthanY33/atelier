@@ -1,22 +1,24 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { runCli, syncTokens, TARGETS, USAGE } from '../../plugins/atelier/skills/design-token-sync/index.mjs';
-import { Ajv2020, addFormats } from '../helpers/plugin-deps.mjs';
+import { Ajv2020, addFormats, pluginRequire } from '../helpers/plugin-deps.mjs';
 
 const pluginRoot = fileURLToPath(new URL('../../plugins/atelier/', import.meta.url));
 const skillEntry = join(pluginRoot, 'skills', 'design-token-sync', 'index.mjs');
 const binEntry = join(pluginRoot, 'bin', 'atelier');
+const goldenDir = fileURLToPath(new URL('./__golden__/', import.meta.url));
 const schema = JSON.parse(readFileSync(join(pluginRoot, 'schemas', 'brand.schema.json'), 'utf8'));
 const ajv = new Ajv2020({ strict: false, allErrors: true });
 addFormats(ajv);
 const validateBrand = ajv.compile(schema);
 const { stripTypeScriptTypes } = nodeModule;
+const postcss = pluginRequire('postcss');
 
 const ALL_FILES = ['tokens.css', 'tailwind.config.js', 'tokens.d.ts', 'figma-variables.json', 'tokens.js'];
 
@@ -27,6 +29,22 @@ const edgeBrand = {
   brand: { studio: 'Edge' },
   palette: { bg: '#110f1b', 'brand-500': '#e07a5f', 'brand-primary': '#000', default: '#fff', class: '#123', a_1: '#11223380', Object: '#abcdef' },
   typography: { body: "Silkscreen, 'Courier New', monospace", display: 'Press Start 2P', mono: '"Geist Mono", ui-monospace' },
+};
+
+/** Schema-valid brand with motion and radius tokens. */
+const motionBrand = {
+  ...exampleBrand,
+  motion: {
+    duration: { fast: '120ms', 'extra-slow': '0.4s' },
+    easing: { out: 'cubic-bezier(0.2, 0, 0, 1)', default: 'ease-in-out', 'step-4': 'steps(4, jump-end)' },
+  },
+  surfaces: { radius: { sm: '4px', card: '0.75rem', pill: '50%' }, elevation: { dialog: 3 }, zIndexMax: 100 },
+};
+
+/** Schema-valid brand: the schema lets an easing be any string, this one included. */
+const hostileEasingBrand = {
+  ...exampleBrand,
+  motion: { easing: { bad: 'ease; } body { display: none } :root { --x: 1', out: 'ease-out' } },
 };
 
 let scratch;
@@ -59,8 +77,8 @@ async function cli(args) {
 }
 
 describe('syncTokens', () => {
-  it('the edge brand used below is schema valid', () => {
-    expect(validateBrand(edgeBrand)).toBe(true);
+  it('the brands used below are schema valid', () => {
+    for (const brand of [edgeBrand, motionBrand, hostileEasingBrand]) expect(validateBrand(brand)).toBe(true);
   });
 
   it('writes every file to <root>/dist/tokens by default and returns absolute paths', async () => {
@@ -72,6 +90,21 @@ describe('syncTokens', () => {
       expect(existsSync(p)).toBe(true);
     }
     expect(TARGETS).toEqual(['css', 'tailwind', 'dts', 'figma']);
+  });
+
+  // The files 1.1.1 wrote. Neither brand has motion or surfaces, so token groups
+  // added later must not change them. UPDATE_GOLDEN=1 rewrites them.
+  it.each([['example', exampleBrand], ['edge', edgeBrand]])('writes the golden files for the %s brand, byte for byte', async (name, brand) => {
+    const written = await syncTokens({ projectRoot: project(brand) });
+    expect(written.map((p) => basename(p))).toEqual(ALL_FILES);
+    for (const path of written) {
+      const golden = join(goldenDir, name, basename(path));
+      if (process.env.UPDATE_GOLDEN === '1') {
+        mkdirSync(dirname(golden), { recursive: true });
+        copyFileSync(path, golden);
+      }
+      expect(readFileSync(path, 'utf8'), `${name}/${basename(path)}`).toBe(readFileSync(golden, 'utf8'));
+    }
   });
 
   it('resolves a relative outDir against projectRoot', async () => {
@@ -158,6 +191,70 @@ describe('syncTokens', () => {
     const figma = JSON.parse(readFileSync(figmaPath, 'utf8'));
     expect(figma.variables).toHaveLength(Object.keys(edgeBrand.palette).length + 3);
   });
+
+  it('writes every duration, easing and radius to the CSS, Tailwind, JS and type files', async () => {
+    const { motion: { duration, easing }, surfaces: { radius } } = motionBrand;
+    const warnings = [];
+    const [cssPath, twPath, dtsPath, figmaPath, jsPath] = await syncTokens({
+      projectRoot: project(motionBrand), onWarning: (m) => warnings.push(m),
+    });
+    expect(warnings).toEqual([]);
+
+    const decls = Object.fromEntries(postcss.parse(readFileSync(cssPath, 'utf8')).nodes
+      .find((n) => n.selector === ':root').nodes.map((d) => [d.prop, d.value]));
+    const js = await import(pathToFileURL(jsPath).href);
+    const { extend } = (await import(pathToFileURL(twPath).href)).default.theme;
+    const dts = readFileSync(dtsPath, 'utf8');
+    for (const [css, tailwind, name, tokens] of [
+      ['--duration-', 'transitionDuration', 'durations', duration],
+      ['--easing-', 'transitionTimingFunction', 'easings', easing],
+      ['--radius-', 'borderRadius', 'radii', radius],
+    ]) {
+      expect(decls).toMatchObject(Object.fromEntries(Object.entries(tokens).map(([key, value]) => [css + key, value])));
+      expect(extend[tailwind], tailwind).toEqual(tokens);
+      expect(js[name], name).toEqual(tokens);
+      const declared = new RegExp(`^export declare const ${name}: \\{\\n([^}]*)\\};$`, 'm').exec(dts)[1];
+      expect([...declared.matchAll(/readonly '?([\w-]+)'?: '(.*)';/g)].map((m) => [m[1], m[2]]), name).toEqual(Object.entries(tokens));
+    }
+
+    const figma = JSON.parse(readFileSync(figmaPath, 'utf8'));
+    expect(figma.variables.filter((v) => v.resolvedType === 'FLOAT').map((v) => v.name)).toEqual(['sm', 'card']);
+    // An elevation is a bare level and zIndexMax an audit budget: neither is a token.
+    for (const path of [cssPath, twPath, dtsPath, figmaPath, jsPath]) expect(readFileSync(path, 'utf8')).not.toMatch(/dialog|elevation|z-?index/i);
+  });
+
+  it('leaves an easing that is not a CSS easing out of every file and warns about it once', async () => {
+    const warnings = [];
+    const written = await syncTokens({ projectRoot: project(hostileEasingBrand), onWarning: (m) => warnings.push(m) });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^motion\.easing\.bad /);
+    expect(written).toHaveLength(ALL_FILES.length);
+    for (const path of written) expect(readFileSync(path, 'utf8'), path).not.toMatch(/bad|display: none|--x/);
+    const rules = postcss.parse(readFileSync(written[0], 'utf8')).nodes.filter((n) => n.type === 'rule');
+    expect(rules.map((r) => r.selector)).toEqual([':root']);
+    expect(rules[0].nodes.at(-1).toString()).toBe('--easing-out: ease-out');
+  });
+
+  it('prints warnings to stderr when no onWarning is given', async () => {
+    const write = process.stderr.write;
+    let err = '';
+    process.stderr.write = (chunk) => {
+      err += chunk;
+      return true;
+    };
+    try {
+      await syncTokens({ projectRoot: project(hostileEasingBrand), targets: ['css'] });
+    } finally {
+      process.stderr.write = write;
+    }
+    expect(err).toMatch(/^atelier: warning: motion\.easing\.bad .*\n$/);
+  });
+
+  it('rejects an onWarning that is not a function before writing anything', async () => {
+    const root = project();
+    await expect(syncTokens({ projectRoot: root, onWarning: 'loud' })).rejects.toThrow(/onWarning must be a function/);
+    expect(existsSync(join(root, 'dist'))).toBe(false);
+  });
 });
 
 describe('runCli', () => {
@@ -200,6 +297,14 @@ describe('runCli', () => {
     expect(r.code).toBe(0);
     expect(r.stderr).toBe('');
     expect(r.stdout.trim().split('\n')).toEqual([join(out, 'tokens.css'), join(out, 'tailwind.config.js')]);
+  });
+
+  it('warns on its own stderr about a skipped easing, writes the files and exits 0', async () => {
+    const root = project(hostileEasingBrand);
+    const r = await cli(['--root', root]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toMatch(/^atelier: warning: motion\.easing\.bad .*\n$/);
+    expect(r.stdout.trim().split('\n')).toEqual(ALL_FILES.map((f) => join(root, 'dist', 'tokens', f)));
   });
 
   it('accepts the project root as a positional argument', async () => {

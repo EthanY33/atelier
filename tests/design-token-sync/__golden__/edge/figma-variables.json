@@ -1,0 +1,189 @@
+{
+  "variableCollections": [
+    {
+      "action": "CREATE",
+      "id": "c_palette",
+      "name": "palette",
+      "initialModeId": "m_palette"
+    },
+    {
+      "action": "CREATE",
+      "id": "c_typography",
+      "name": "typography",
+      "initialModeId": "m_typography"
+    }
+  ],
+  "variableModes": [
+    {
+      "action": "UPDATE",
+      "id": "m_palette",
+      "name": "default",
+      "variableCollectionId": "c_palette"
+    },
+    {
+      "action": "UPDATE",
+      "id": "m_typography",
+      "name": "default",
+      "variableCollectionId": "c_typography"
+    }
+  ],
+  "variables": [
+    {
+      "action": "CREATE",
+      "id": "v_palette_bg",
+      "name": "bg",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_palette_brand-500",
+      "name": "brand-500",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_palette_brand-primary",
+      "name": "brand-primary",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_palette_default",
+      "name": "default",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_palette_class",
+      "name": "class",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_palette_a_1",
+      "name": "a_1",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_palette_Object",
+      "name": "Object",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_typography_display",
+      "name": "display",
+      "variableCollectionId": "c_typography",
+      "resolvedType": "STRING"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_typography_body",
+      "name": "body",
+      "variableCollectionId": "c_typography",
+      "resolvedType": "STRING"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_typography_mono",
+      "name": "mono",
+      "variableCollectionId": "c_typography",
+      "resolvedType": "STRING"
+    }
+  ],
+  "variableModeValues": [
+    {
+      "variableId": "v_palette_bg",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0.066667,
+        "g": 0.058824,
+        "b": 0.105882,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_palette_brand-500",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0.878431,
+        "g": 0.478431,
+        "b": 0.372549,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_palette_brand-primary",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0,
+        "g": 0,
+        "b": 0,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_palette_default",
+      "modeId": "m_palette",
+      "value": {
+        "r": 1,
+        "g": 1,
+        "b": 1,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_palette_class",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0.066667,
+        "g": 0.133333,
+        "b": 0.2,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_palette_a_1",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0.066667,
+        "g": 0.133333,
+        "b": 0.2,
+        "a": 0.501961
+      }
+    },
+    {
+      "variableId": "v_palette_Object",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0.670588,
+        "g": 0.803922,
+        "b": 0.937255,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_typography_display",
+      "modeId": "m_typography",
+      "value": "Press Start 2P"
+    },
+    {
+      "variableId": "v_typography_body",
+      "modeId": "m_typography",
+      "value": "Silkscreen"
+    },
+    {
+      "variableId": "v_typography_mono",
+      "modeId": "m_typography",
+      "value": "Geist Mono"
+    }
+  ]
+}

@@ -104,6 +104,36 @@ describe('emitTailwind', () => {
     expect(cfg.theme.extend.fontFamily.heading).toEqual(['"Lora"', 'sans-serif']);
   });
 
+  it('extends transitionDuration, transitionTimingFunction and borderRadius from motion and surfaces', async () => {
+    const motion = { duration: { fast: '120ms', 'extra-slow': '0.4s' }, easing: { out: 'cubic-bezier(0.2, 0, 0, 1)', default: 'ease' } };
+    const radius = { sm: '4px', card: '0.75rem', pill: '50%' };
+    const out = emitTailwind({ ...fixture, motion, surfaces: { radius, elevation: { card: 2 }, zIndexMax: 100 } });
+    expect(out).toContain("        'extra-slow': '0.4s',");
+    const { extend } = (await load(out)).theme;
+    expect(Object.keys(extend)).toEqual(['colors', 'fontFamily', 'transitionDuration', 'transitionTimingFunction', 'borderRadius']);
+    expect(extend.transitionDuration).toEqual(motion.duration);
+    expect(extend.transitionTimingFunction).toEqual(motion.easing);
+    expect(extend.borderRadius).toEqual(radius);
+  });
+
+  it('writes a motion or radius group only when it has entries', async () => {
+    const radiusOnly = await load(emitTailwind({ motion: { duration: {} }, surfaces: { radius: { card: '12px' } } }));
+    expect(radiusOnly.theme.extend).toEqual({ colors: {}, fontFamily: {}, borderRadius: { card: '12px' } });
+    // The only easing is skipped, so there is nothing to put in the group.
+    const noEasing = await load(emitTailwind({ motion: { easing: { bad: 'springy' } } }));
+    expect(noEasing.theme.extend).toEqual({ colors: {}, fontFamily: {} });
+  });
+
+  it('cannot be broken out of by a duration, easing or radius key', async () => {
+    const key = "x'}, sideEffect: globalThis.sideEffect = 1, '";
+    const cfg = await load(emitTailwind({
+      motion: { duration: { [key]: '1ms' }, easing: { [key]: 'ease' } }, surfaces: { radius: { [key]: '1px' } },
+    }));
+    expect(globalThis.sideEffect).toBeUndefined();
+    const { transitionDuration, transitionTimingFunction, borderRadius } = cfg.theme.extend;
+    expect([transitionDuration, transitionTimingFunction, borderRadius]).toEqual([{ [key]: '1ms' }, { [key]: 'ease' }, { [key]: '1px' }]);
+  });
+
   it('handles empty palette and typography', async () => {
     const cfg = await load(emitTailwind({}));
     expect(cfg.theme.extend).toEqual({ colors: {}, fontFamily: {} });

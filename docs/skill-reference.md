@@ -20,7 +20,7 @@ Dependencies are npm packages from `plugins/atelier/package.json`, installed wit
 | Skill | How it finds brand.json | Fields it reads |
 |---|---|---|
 | `brand-memory` | `<--root>/.atelier/brand.json` | all of it; writes it too |
-| `design-token-sync` | `<projectRoot>/.atelier/brand.json`, required | every `palette` entry; `typography.display`, `body`, `mono` |
+| `design-token-sync` | `<projectRoot>/.atelier/brand.json`, required | every `palette`, `motion.duration`, `motion.easing` and `surfaces.radius` entry; `typography.display`, `body`, `mono` |
 | `og-card-generator` | `<--project>/.atelier/brand.json`, required by the CLI; the API takes the object | `palette.bg`, `palette.fg`, `palette.accent`, `typography.display`, `typography.body`, `brand.studio` (brand row), `brand.product` (title fallback), `logos.mark` (CLI) |
 | `brand-asset-pipeline` | only with `--root` (API: `projectRoot` or `brand`) | `palette.bg` (background), `logos.mark` (default mark), `deploy.stores` (adds Steam capsules when it lists `steam`) |
 | `runtime-ux-audit` | CLI: `./.atelier/brand.json` when it exists, or `--brand <path>`; `--no-brand` skips it. API: only the `brand` option. | `targets.minTapPx`, `targets.inpBudgetMs`, `surfaces.zIndexMax`, `motion.duration`; `targets.lcpBudgetMs` and `targets.clsBudget` are checked and echoed in `ux-raw.json` but no rule uses them |
@@ -28,7 +28,7 @@ Dependencies are npm packages from `plugins/atelier/package.json`, installed wit
 | `accessibility-design-audit` | never | none |
 | `html-to-video` | never | none |
 
-No skill reads `brand.voice`, `logos.wordmark`, `social`, `deploy.target`, `deploy.project`, `motion.easing`, `surfaces.radius` or `surfaces.elevation` in 1.0. They are part of the schema so the brand file can hold them for your own tools and prompts. The schema is summarized in [api.md](api.md#brandjson).
+No skill reads `brand.voice`, `logos.wordmark`, `social`, `deploy.target`, `deploy.project` or `surfaces.elevation`. They are part of the schema so the brand file can hold them for your own tools and prompts. The schema is summarized in [api.md](api.md#brandjson).
 
 ## Slash commands
 

@@ -1,0 +1,138 @@
+{
+  "variableCollections": [
+    {
+      "action": "CREATE",
+      "id": "c_palette",
+      "name": "palette",
+      "initialModeId": "m_palette"
+    },
+    {
+      "action": "CREATE",
+      "id": "c_typography",
+      "name": "typography",
+      "initialModeId": "m_typography"
+    }
+  ],
+  "variableModes": [
+    {
+      "action": "UPDATE",
+      "id": "m_palette",
+      "name": "default",
+      "variableCollectionId": "c_palette"
+    },
+    {
+      "action": "UPDATE",
+      "id": "m_typography",
+      "name": "default",
+      "variableCollectionId": "c_typography"
+    }
+  ],
+  "variables": [
+    {
+      "action": "CREATE",
+      "id": "v_palette_bg",
+      "name": "bg",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_palette_terra",
+      "name": "terra",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_palette_sage",
+      "name": "sage",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_palette_sand",
+      "name": "sand",
+      "variableCollectionId": "c_palette",
+      "resolvedType": "COLOR"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_typography_display",
+      "name": "display",
+      "variableCollectionId": "c_typography",
+      "resolvedType": "STRING"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_typography_body",
+      "name": "body",
+      "variableCollectionId": "c_typography",
+      "resolvedType": "STRING"
+    },
+    {
+      "action": "CREATE",
+      "id": "v_typography_mono",
+      "name": "mono",
+      "variableCollectionId": "c_typography",
+      "resolvedType": "STRING"
+    }
+  ],
+  "variableModeValues": [
+    {
+      "variableId": "v_palette_bg",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0.066667,
+        "g": 0.058824,
+        "b": 0.105882,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_palette_terra",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0.878431,
+        "g": 0.478431,
+        "b": 0.372549,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_palette_sage",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0.505882,
+        "g": 0.698039,
+        "b": 0.603922,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_palette_sand",
+      "modeId": "m_palette",
+      "value": {
+        "r": 0.94902,
+        "g": 0.8,
+        "b": 0.560784,
+        "a": 1
+      }
+    },
+    {
+      "variableId": "v_typography_display",
+      "modeId": "m_typography",
+      "value": "Silkscreen"
+    },
+    {
+      "variableId": "v_typography_body",
+      "modeId": "m_typography",
+      "value": "Inter"
+    },
+    {
+      "variableId": "v_typography_mono",
+      "modeId": "m_typography",
+      "value": "JetBrains Mono"
+    }
+  ]
+}

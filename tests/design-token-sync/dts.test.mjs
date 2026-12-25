@@ -33,6 +33,14 @@ const edge = {
   typography: { body: "Silkscreen, 'Courier New', monospace", display: 'Press Start 2P' },
 };
 
+/** A brand with motion and radius tokens, one color named like an object export, and one easing that is skipped. */
+const motionBrand = {
+  palette: { bg: '#110f1b', radii: '#333', fast: '#444' },
+  typography: { body: 'Geist' },
+  motion: { duration: { fast: '120ms', 'extra-slow': '0.4s' }, easing: { bad: 'springy', out: 'cubic-bezier(0.2, 0, 0, 1)' } },
+  surfaces: { radius: { sm: '4px', "it's*/": '50%' } },
+};
+
 const declaredConsts = (dts) => [...dts.matchAll(/^export declare const ([^:]+):/gm)].map((m) => m[1]);
 
 describe('emitDts', () => {
@@ -65,6 +73,17 @@ describe('emitDts', () => {
     expect(out).toContain('export type ColorName = never;');
     expect(out).toContain('export type FontName = never;');
     expect(out).toContain('export declare const colors: {};');
+  });
+
+  it('declares durations, easings and radii, with a union of their keys, when the brand has them', () => {
+    const out = emitDts(motionBrand);
+    expect(out).toContain("export type DurationName = 'fast' | 'extra-slow';\nexport type EasingName = 'out';\nexport type RadiusName = 'sm' | 'it\\'s*/';\n");
+    expect(out).toContain("export declare const durations: {\n  readonly fast: '120ms';\n  readonly 'extra-slow': '0.4s';\n};");
+    expect(out).toContain("export declare const easings: {\n  readonly out: 'cubic-bezier(0.2, 0, 0, 1)';\n};");
+    expect(out).toContain("export declare const radii: {\n  readonly sm: '4px';\n  readonly 'it\\'s*/': '50%';\n};");
+    expect(out).toContain("/** colors['radii'] */\nexport declare const radii_: '#333';");
+    if (hasTsParser) expect(() => stripTypeScriptTypes(out)).not.toThrow();
+    expect(emitDts(fixture)).not.toMatch(/Duration|Easing|Radius|durations|easings|radii/);
   });
 
   it('derives safe identifiers for hyphenated and reserved-word keys', () => {
@@ -105,7 +124,7 @@ describe('emitDts', () => {
   });
 
   it('declares exactly the names tokens.js exports, with the same values', async () => {
-    for (const cfg of [fixture, edge]) {
+    for (const cfg of [fixture, edge, motionBrand]) {
       const mod = await import(`data:text/javascript,${encodeURIComponent(emitJs(cfg))}`);
       const dts = emitDts(cfg);
       expect(declaredConsts(dts).sort()).toEqual(Object.keys(mod).sort());

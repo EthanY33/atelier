@@ -18,6 +18,7 @@ import { emitCss } from './emitters/css.mjs';
 import { emitDts } from './emitters/dts.mjs';
 import { emitFigmaVariables } from './emitters/figma.mjs';
 import { emitJs } from './emitters/js.mjs';
+import { easingEntries } from './emitters/shared.mjs';
 import { emitTailwind } from './emitters/tailwind.mjs';
 
 export { emitCss, emitDts, emitFigmaVariables, emitJs, emitTailwind };
@@ -78,13 +79,20 @@ async function loadBrandMemory() {
  *   projectRoot?: string,
  *   outDir?: string,
  *   targets?: string[]|string,
+ *   onWarning?: (message: string) => void,
  * }} [options]
  *   projectRoot: directory holding .atelier/brand.json (default: cwd).
  *   outDir: output directory; absolute, or relative to projectRoot (default 'dist/tokens').
  *   targets: subset of TARGETS, as an array or comma-separated string (default: all).
+ *   onWarning: receives one message per motion.easing value that is left out because
+ *     it is not a plain CSS easing (default: printed to stderr).
  * @returns {Promise<string[]>} Absolute paths of the written files.
  */
-export async function syncTokens({ projectRoot = process.cwd(), outDir = 'dist/tokens', targets } = {}) {
+export async function syncTokens({ projectRoot = process.cwd(), outDir = 'dist/tokens', targets, onWarning } = {}) {
+  if (onWarning != null && typeof onWarning !== 'function') {
+    throw new TypeError('onWarning must be a function (message) => void');
+  }
+  const warn = onWarning ?? ((message) => process.stderr.write(`atelier: warning: ${message}\n`));
   const wanted = parseTargets(targets);
   const root = resolve(projectRoot);
   const { loadBrand } = await loadBrandMemory();
@@ -94,6 +102,9 @@ export async function syncTokens({ projectRoot = process.cwd(), outDir = 'dist/t
   const files = ARTIFACTS
     .filter((a) => wanted.has(a.target))
     .map((a) => ({ path: join(outPath, a.name), content: a.emit(cfg) }));
+  for (const [key, value] of easingEntries(cfg).skipped) {
+    warn(`motion.easing.${key} is left out: ${JSON.stringify(value)} is not a CSS easing keyword such as ease-out, or cubic-bezier(), steps() or linear() with plain arguments.`);
+  }
 
   mkdirSync(outPath, { recursive: true });
   for (const { path, content } of files) writeFileSync(path, content, 'utf8');
@@ -116,10 +127,19 @@ Options:
   -h, --help         show this help
 
 Targets:
-  css        tokens.css               :root custom properties (--color-*, --font-*)
-  tailwind   tailwind.config.js       theme.extend colors and fontFamily
-  dts        tokens.js, tokens.d.ts   typed constants (colors, fonts, one const per color)
+  css        tokens.css               :root custom properties (--color-*, --font-*,
+                                      --duration-*, --easing-*, --radius-*)
+  tailwind   tailwind.config.js       theme.extend colors, fontFamily, transitionDuration,
+                                      transitionTimingFunction and borderRadius
+  dts        tokens.js, tokens.d.ts   typed constants (colors, fonts, durations, easings,
+                                      radii, one const per color)
   figma      figma-variables.json     body for POST /v1/files/:file_key/variables
+
+Durations, easings and radii come from motion.duration, motion.easing and
+surfaces.radius, and are written only when brand.json has them. An easing must be
+a CSS easing keyword, or cubic-bezier(), steps() or linear() with plain arguments;
+anything else is left out with a warning on stderr. Wrong arguments, such as three
+numbers for cubic-bezier(), are written without a warning.
 
 Prints each written file's absolute path on its own line.
 
@@ -178,6 +198,7 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
       projectRoot: values.root ?? positionals[0] ?? process.cwd(),
       outDir: values.out,
       targets,
+      onWarning: (message) => stderr.write(`atelier: warning: ${message}\n`),
     });
     for (const file of written) stdout.write(`${file}\n`);
     return 0;

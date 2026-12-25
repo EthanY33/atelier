@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - runtime-ux-audit: `--timeout` now also raises the time all requests share, which was fixed at 30 seconds. `--timeout 60000` on a page that answers after 35 seconds used to stop at 30 and ask you to raise `--timeout`. All requests together now get 30 seconds, or three times `--timeout` if that is longer, so the default does not change.
 - runtime-ux-audit now says when it could not read one of the page's own stylesheets or scripts, for example because of a 404, a timeout, the 64 file cap, a file outside `--root` or a syntax error. It prints one warning with the counts on stderr and adds a `Not read:` line under `Pass:` in `ux-report.md`. Before, only the Coverage section at the end listed such a file, and the audit could pass without a warning. Exit codes, stdout and `ux-raw.json` do not change.
 - GitHub Action: a message in the log that quotes a file, for example an invalid brand.json, can no longer act as a workflow command such as `::error::`.
+### Added
+
+- design-token-sync emits the corner radii, durations and easings in brand.json (`surfaces.radius`, `motion.duration`, `motion.easing`) next to colors and fonts: `--radius-*`, `--duration-*` and `--easing-*` in `tokens.css`; `borderRadius`, `transitionDuration` and `transitionTimingFunction` in `tailwind.config.js`; frozen `radii`, `durations` and `easings` objects with their types in `tokens.js` and `tokens.d.ts`; and a `radius` collection in `figma-variables.json`. A brand.json that already holds these fields gets the new output on its next run, and a key that Tailwind has too, such as `sm` or `out`, then replaces its own `rounded-sm` or `ease-out`. Without them the files do not change. brand.json accepts any text as an easing, so one that is not a CSS easing is left out with a warning on stderr (API: `onWarning`).
 
 ## [1.1.1] - 2026-12-22
 

@@ -129,7 +129,7 @@ Exit codes: 0 success; 1 `validate` found errors (including malformed JSON); 2 u
 
 ## design-token-sync
 
-`skills/design-token-sync/index.mjs`, CLI `atelier tokens`. Reads `palette` and `typography` from brand.json and writes token files. It never reads its outputs back and never calls Figma.
+`skills/design-token-sync/index.mjs`, CLI `atelier tokens`. Reads `palette`, `typography`, `motion.duration`, `motion.easing` and `surfaces.radius` from brand.json and writes token files. It never reads its outputs back and never calls Figma.
 
 ### Exports
 
@@ -140,9 +140,10 @@ Exit codes: 0 success; 1 `validate` found errors (including malformed JSON); 2 u
   | `projectRoot` | `process.cwd()` | Directory holding `.atelier/brand.json` |
   | `outDir` | `'dist/tokens'` | Output directory; absolute, or relative to `projectRoot` |
   | `targets` | all | Array or comma-separated string of `css`, `tailwind`, `dts`, `figma` |
+  | `onWarning` | print to stderr | `(message: string) => void`; called once per `motion.easing` value that is left out of the files |
 
-  Throws the brand-memory codes, a `TypeError` for an empty or unknown target, or `DEPS_MISSING`.
-- `emitCss(cfg)`, `emitTailwind(cfg)`, `emitDts(cfg)`, `emitJs(cfg)`, `emitFigmaVariables(cfg)`: each takes a brand config object and returns the file content as a string, with no I/O. They throw a `TypeError` for a palette value that is not a CSS color (brand.json only allows hex, so this only happens with a hand-built config).
+  Throws the brand-memory codes, a `TypeError` for an empty or unknown target or an `onWarning` that is not a function, or `DEPS_MISSING`.
+- `emitCss(cfg)`, `emitTailwind(cfg)`, `emitDts(cfg)`, `emitJs(cfg)`, `emitFigmaVariables(cfg)`: each takes a brand config object and returns the file content as a string, with no I/O. They throw a `TypeError` for a palette value that is not a CSS color, or a duration or radius that is not a number with a unit (brand.json only allows hex colors and such numbers, so this only happens with a hand-built config). An easing that is not a CSS easing keyword, or `cubic-bezier()`, `steps()` or `linear()` with plain arguments, is left out, never thrown, because brand.json accepts any string there.
 - `TARGETS: readonly string[]`. `['css', 'tailwind', 'dts', 'figma']`.
 - `parseTargets(targets?: string | string[]): Set<string>`. Normalizes a target list; `undefined` means all. Throws a `TypeError` for an empty or unknown target.
 - `runCli(argv?: string[], { stdout?, stderr? }?): Promise<number>`. `stdout` and `stderr` are objects with `write(s)`.
@@ -153,14 +154,16 @@ Exit codes: 0 success; 1 `validate` found errors (including malformed JSON); 2 u
 atelier tokens [projectRoot] [--root <dir>] [--out <dir>] [--targets css,tailwind,dts,figma]
 ```
 
-Give the project root as the argument or with `--root`, not both. Prints each written file's absolute path on its own line.
+Give the project root as the argument or with `--root`, not both. Prints each written file's absolute path on its own line. Warnings go to stderr as `atelier: warning: ...`; the files are still written.
 
 | Target | File | Contents |
 |---|---|---|
-| `css` | `tokens.css` | `:root` with `--color-<key>` per palette entry and `--font-<slot>` per font |
-| `tailwind` | `tailwind.config.js` | ESM `export default { theme: { extend: { colors, fontFamily } } }` |
-| `dts` | `tokens.js`, `tokens.d.ts` | Frozen `colors` and `fonts` objects, one `export const` per color, and their types |
-| `figma` | `figma-variables.json` | Request body for Figma `POST /v1/files/:file_key/variables` |
+| `css` | `tokens.css` | `:root` with `--color-<key>` per palette entry, `--font-<slot>` per font, then `--duration-<key>`, `--easing-<key>` and `--radius-<key>` |
+| `tailwind` | `tailwind.config.js` | ESM `export default { theme: { extend: { colors, fontFamily, transitionDuration, transitionTimingFunction, borderRadius } } }` |
+| `dts` | `tokens.js`, `tokens.d.ts` | Frozen `colors`, `fonts`, `durations`, `easings` and `radii` objects, one `export const` per color, and their types |
+| `figma` | `figma-variables.json` | Request body for Figma `POST /v1/files/:file_key/variables`: `palette`, `typography` and `radius` collections, radii in px (`rem` times 16; `em` and `%` left out) |
+
+Durations, easings and radii come from `motion.duration`, `motion.easing` and `surfaces.radius`. Each of these groups is written only when it has entries.
 
 Exit codes: 0 written; 2 usage error or failure.
 

@@ -55,7 +55,7 @@ function assertRestBody(body) {
         expect(n).toBeLessThanOrEqual(1);
       }
     } else {
-      expect(typeof mv.value).toBe('string');
+      expect(typeof mv.value).toBe(v.resolvedType === 'FLOAT' ? 'number' : 'string');
     }
   }
 }
@@ -110,6 +110,25 @@ describe('emitFigmaVariables', () => {
     expect(JSON.parse(emitFigmaVariables({}))).toEqual({ variableCollections: [], variableModes: [], variables: [], variableModeValues: [] });
   });
 
+  it('writes px and rem radii as FLOAT px values and leaves out em and %', () => {
+    const body = JSON.parse(emitFigmaVariables({
+      ...fixture, surfaces: { radius: { card: '12px', sm: '0.5rem', hair: '0.5px', pill: '50%', bubble: '1em' } },
+    }));
+    assertRestBody(body);
+    expect(body.variableCollections.map((c) => c.name)).toEqual(['palette', 'typography', 'radius']);
+    const values = Object.fromEntries(body.variableModeValues.map((mv) => [mv.variableId, mv.value]));
+    const radius = body.variables.filter((v) => v.variableCollectionId === 'c_radius');
+    expect(radius.map((v) => [v.name, v.resolvedType, values[v.id]])).toEqual([['card', 'FLOAT', 12], ['sm', 'FLOAT', 8], ['hair', 'FLOAT', 0.5]]);
+  });
+
+  it('has no radius collection when no radius has a px value, and no durations or easings', () => {
+    const body = JSON.parse(emitFigmaVariables({
+      palette: { bg: '#000' }, motion: { duration: { fast: '120ms' }, easing: { out: 'ease-out' } }, surfaces: { radius: { pill: '50%' } },
+    }));
+    expect(body.variableCollections.map((c) => c.name)).toEqual(['palette']);
+    expect(body.variables.map((v) => v.name)).toEqual(['bg']);
+  });
+
   it('keeps schema-valid hyphenated and reserved keys as variable names', () => {
     const body = JSON.parse(emitFigmaVariables({ palette: { 'brand-500': '#e07a5f', default: '#fff' }, typography: { body: 'X' } }));
     expect(body.variables.map((v) => v.name)).toEqual(['brand-500', 'default', 'body']);
@@ -119,5 +138,6 @@ describe('emitFigmaVariables', () => {
   it('rejects non-hex colors and names Figma forbids', () => {
     expect(() => emitFigmaVariables({ palette: { bg: 'red' } })).toThrow(/palette\.bg: Figma COLOR variables need a hex color/);
     expect(() => emitFigmaVariables({ palette: { 'a.b': '#fff' } })).toThrow(/cannot be empty or contain/);
+    expect(() => emitFigmaVariables({ surfaces: { radius: { 'a.b': '1px' } } })).toThrow(/^radius\.a\.b: .* cannot be empty or contain/);
   });
 });
