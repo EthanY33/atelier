@@ -5,7 +5,7 @@ Each skill lives in `plugins/atelier/skills/<name>/`: `SKILL.md` is what Claude 
 | Skill | Alias | Inputs | Outputs | Dependencies |
 |---|---|---|---|---|
 | `brand-memory` | `brand` | `/brand-init` answers or `init` flags; a dotted path and value for `get` and `set` | `.atelier/brand.json`, validated on every load and save | ajv, ajv-formats |
-| `design-token-sync` | `tokens` | brand.json | `tokens.css`, `tailwind.config.js`, `tokens.js`, `tokens.d.ts`, `figma-variables.json` (default `dist/tokens/`) | none beyond brand-memory |
+| `design-token-sync` | `tokens` | brand.json | `tokens.css`, `tailwind.config.js`, `tokens.js`, `tokens.d.ts`, `figma-variables.json`, and `tailwind-theme.css` with `--targets tailwind4` (default `dist/tokens/`) | none beyond brand-memory |
 | `og-card-generator` | `og` | brand.json; a `pages.json` manifest or `--title`, `--subtitle`, `--slug`; optional font files and logo (`--mark`) | one 1200x630 `<slug>.png` per page (default `og-cards/`) | playwright, sharp; Chromium |
 | `responsive-image-pipeline` | `images` | image files, `file://` URLs or folders | AVIF and WebP per width, a JPEG or PNG fallback, `<name>-lqip.txt`, `<name>.cache`, a `<picture>` snippet on stdout | sharp |
 | `brand-asset-pipeline` | `assets` | an SVG mark (or PNG, JPEG, WebP); brand.json with `--root` | favicons, app icons, social covers, Steam capsules (PNG) | sharp |

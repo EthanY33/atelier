@@ -133,26 +133,26 @@ Exit codes: 0 success; 1 `validate` found errors (including malformed JSON); 2 u
 
 ### Exports
 
-- `syncTokens(opts?): Promise<string[]>`. Loads `<projectRoot>/.atelier/brand.json`, renders the requested files, then writes them. All files are rendered before any is written, so a bad value leaves earlier output untouched. Resolves to absolute paths in the order `tokens.css`, `tailwind.config.js`, `tokens.d.ts`, `figma-variables.json`, `tokens.js`, limited to the requested targets.
+- `syncTokens(opts?): Promise<string[]>`. Loads `<projectRoot>/.atelier/brand.json`, renders the requested files, then writes them. All files are rendered before any is written, so a bad value leaves earlier output untouched. Resolves to absolute paths in the order `tokens.css`, `tailwind.config.js`, `tokens.d.ts`, `figma-variables.json`, `tokens.js`, `tailwind-theme.css`, limited to the requested targets.
 
   | Option | Default | Meaning |
   |---|---|---|
   | `projectRoot` | `process.cwd()` | Directory holding `.atelier/brand.json` |
   | `outDir` | `'dist/tokens'` | Output directory; absolute, or relative to `projectRoot` |
-  | `targets` | all | Array or comma-separated string of `css`, `tailwind`, `dts`, `figma` |
+  | `targets` | the first four | Array or comma-separated string of `css`, `tailwind`, `dts`, `figma`, `tailwind4` |
   | `onWarning` | print to stderr | `(message: string) => void`; called once per `motion.easing` value that is left out of the files |
 
   Throws the brand-memory codes, a `TypeError` for an empty or unknown target or an `onWarning` that is not a function, or `DEPS_MISSING`.
 - `checkTokens(opts?): Promise<{ stale: string[], missing: string[] }>`. Compares the files on disk with the ones `syncTokens` would write now. Takes `projectRoot`, `outDir` and `targets` with the same defaults; pass the values the files were generated with. Writes nothing and does not create `outDir`. `stale` holds the files whose text differs and `missing` the files that do not exist, as absolute paths in the order above. CRLF line endings and a byte order mark do not count as a difference. A skipped easing is not reported. Throws what `syncTokens` throws, and an `Error` for a path that exists but cannot be read, such as a directory.
-- `emitCss(cfg)`, `emitTailwind(cfg)`, `emitDts(cfg)`, `emitJs(cfg)`, `emitFigmaVariables(cfg)`: each takes a brand config object and returns the file content as a string, with no I/O. They throw a `TypeError` for a palette value that is not a CSS color, or a duration or radius that is not a number with a unit (brand.json only allows hex colors and such numbers, so this only happens with a hand-built config). An easing that is not a CSS easing keyword, or `cubic-bezier()`, `steps()` or `linear()` with plain arguments, is left out, never thrown, because brand.json accepts any string there.
-- `TARGETS: readonly string[]`. `['css', 'tailwind', 'dts', 'figma']`.
-- `parseTargets(targets?: string | string[]): Set<string>`. Normalizes a target list; `undefined` means all. Throws a `TypeError` for an empty or unknown target.
+- `emitCss(cfg)`, `emitTailwind(cfg)`, `emitDts(cfg)`, `emitJs(cfg)`, `emitFigmaVariables(cfg)`, `emitTailwindTheme(cfg)`: each takes a brand config object and returns the file content as a string, with no I/O. They throw a `TypeError` for a palette value that is not a CSS color, or a duration or radius that is not a number with a unit (brand.json only allows hex colors and such numbers, so this only happens with a hand-built config). An easing that is not a CSS easing keyword, or `cubic-bezier()`, `steps()` or `linear()` with plain arguments, is left out, never thrown, because brand.json accepts any string there.
+- `TARGETS: readonly string[]`. `['css', 'tailwind', 'dts', 'figma', 'tailwind4']`. Every accepted target. A run without targets writes the first four; `tailwind4` is opt-in.
+- `parseTargets(targets?: string | string[]): Set<string>`. Normalizes a target list; `undefined` means the first four. Throws a `TypeError` for an empty or unknown target.
 - `runCli(argv?: string[], { stdout?, stderr? }?): Promise<number>`. `stdout` and `stderr` are objects with `write(s)`.
 
 ### CLI
 
 ```
-atelier tokens [projectRoot] [--root <dir>] [--out <dir>] [--targets css,tailwind,dts,figma] [--check]
+atelier tokens [projectRoot] [--root <dir>] [--out <dir>] [--targets css,tailwind,dts,figma,tailwind4] [--check]
 ```
 
 Give the project root as the argument or with `--root`, not both. Prints each written file's absolute path on its own line. Warnings go to stderr as `atelier: warning: ...`; the files are still written.
@@ -165,6 +165,7 @@ Give the project root as the argument or with `--root`, not both. Prints each wr
 | `tailwind` | `tailwind.config.js` | ESM `export default { theme: { extend: { colors, fontFamily, transitionDuration, transitionTimingFunction, borderRadius } } }` |
 | `dts` | `tokens.js`, `tokens.d.ts` | Frozen `colors`, `fonts`, `durations`, `easings` and `radii` objects, one `export const` per color, and their types |
 | `figma` | `figma-variables.json` | Request body for Figma `POST /v1/files/:file_key/variables`: `palette`, `typography` and `radius` collections, radii in px (`rem` times 16; `em` and `%` left out) |
+| `tailwind4` | `tailwind-theme.css` | Opt-in. One `@theme` block for Tailwind 4 with `--color-<key>`, `--font-<slot>`, `--radius-<key>`, `--ease-<key>` and `--transition-duration-<key>`; import it after `tailwindcss` |
 
 Durations, easings and radii come from `motion.duration`, `motion.easing` and `surfaces.radius`. Each of these groups is written only when it has entries.
 

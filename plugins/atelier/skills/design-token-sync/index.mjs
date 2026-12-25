@@ -7,7 +7,7 @@
  *   const { stale, missing } = await checkTokens({ projectRoot, outDir: 'dist/tokens', targets: ['css', 'dts'] });
  *
  * CLI:
- *   node index.mjs [projectRoot] [--root <dir>] [--out <dir>] [--targets css,tailwind,dts,figma] [--check]
+ *   node index.mjs [projectRoot] [--root <dir>] [--out <dir>] [--targets css,tailwind,dts,figma,tailwind4] [--check]
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -22,11 +22,15 @@ import { emitFigmaVariables } from './emitters/figma.mjs';
 import { emitJs } from './emitters/js.mjs';
 import { easingEntries } from './emitters/shared.mjs';
 import { emitTailwind } from './emitters/tailwind.mjs';
+import { emitTailwindTheme } from './emitters/tailwind-theme.mjs';
 
-export { emitCss, emitDts, emitFigmaVariables, emitJs, emitTailwind };
+export { emitCss, emitDts, emitFigmaVariables, emitJs, emitTailwind, emitTailwindTheme };
 
 /** Output groups accepted by `targets` / `--targets`. */
-export const TARGETS = Object.freeze(['css', 'tailwind', 'dts', 'figma']);
+export const TARGETS = Object.freeze(['css', 'tailwind', 'dts', 'figma', 'tailwind4']);
+
+/** The groups written when no targets are given. tailwind4 is opt-in, so such a run keeps its files. */
+const DEFAULT_TARGETS = Object.freeze(['css', 'tailwind', 'dts', 'figma']);
 
 /** Every file syncTokens can write, in the order of the returned paths. */
 const ARTIFACTS = [
@@ -35,15 +39,16 @@ const ARTIFACTS = [
   { target: 'dts', name: 'tokens.d.ts', emit: emitDts },
   { target: 'figma', name: 'figma-variables.json', emit: emitFigmaVariables },
   { target: 'dts', name: 'tokens.js', emit: emitJs },
+  { target: 'tailwind4', name: 'tailwind-theme.css', emit: emitTailwindTheme },
 ];
 
 /**
  * Normalize a targets option (array or comma-separated string) to a Set.
- * @param {string|string[]|undefined} targets
+ * @param {string|string[]|undefined} targets - undefined means the default groups.
  * @returns {Set<string>}
  */
 export function parseTargets(targets) {
-  if (targets === undefined) return new Set(TARGETS);
+  if (targets === undefined) return new Set(DEFAULT_TARGETS);
   const list = (Array.isArray(targets) ? targets : String(targets).split(','))
     .map((t) => String(t).trim())
     .filter(Boolean);
@@ -93,7 +98,8 @@ async function renderTokens({ projectRoot = process.cwd(), outDir = 'dist/tokens
  * a bad value leaves the previous output untouched.
  *
  * Files by target: css -> tokens.css, tailwind -> tailwind.config.js,
- * dts -> tokens.d.ts + tokens.js, figma -> figma-variables.json.
+ * dts -> tokens.d.ts + tokens.js, figma -> figma-variables.json,
+ * tailwind4 -> tailwind-theme.css.
  *
  * @param {{
  *   projectRoot?: string,
@@ -103,7 +109,8 @@ async function renderTokens({ projectRoot = process.cwd(), outDir = 'dist/tokens
  * }} [options]
  *   projectRoot: directory holding .atelier/brand.json (default: cwd).
  *   outDir: output directory; absolute, or relative to projectRoot (default 'dist/tokens').
- *   targets: subset of TARGETS, as an array or comma-separated string (default: all).
+ *   targets: subset of TARGETS, as an array or comma-separated string (default: all but
+ *     tailwind4).
  *   onWarning: receives one message per motion.easing value that is left out because
  *     it is not a plain CSS easing (default: printed to stderr).
  * @returns {Promise<string[]>} Absolute paths of the written files.
@@ -167,7 +174,8 @@ Options:
   --root <dir>       project root holding .atelier/brand.json (default: current directory)
   --out <dir>        output directory, absolute or relative to the project root
                      (default: dist/tokens)
-  --targets <list>   comma-separated outputs: css,tailwind,dts,figma (default: all)
+  --targets <list>   comma-separated outputs: css,tailwind,dts,figma,tailwind4
+                     (default: all but tailwind4)
   --check            write nothing; list the files that do not match brand.json and
                      exit 1 when there are any
   -h, --help         show this help
@@ -180,6 +188,8 @@ Targets:
   dts        tokens.js, tokens.d.ts   typed constants (colors, fonts, durations, easings,
                                       radii, one const per color)
   figma      figma-variables.json     body for POST /v1/files/:file_key/variables
+  tailwind4  tailwind-theme.css       @theme block for Tailwind 4 (--color-*, --font-*,
+                                      --radius-*, --ease-*, --transition-duration-*)
 
 Durations, easings and radii come from motion.duration, motion.easing and
 surfaces.radius, and are written only when brand.json has them. An easing must be

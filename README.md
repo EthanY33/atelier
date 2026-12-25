@@ -61,7 +61,7 @@ After that you just ask. *"Make social cards for every post in /blog."* *"Audit 
 | Skill | Ask Claude | Or run | Writes |
 |---|---|---|---|
 | **brand-memory** | "set up our brand" | `atelier brand` | `.atelier/brand.json`, schema-validated on every load and save |
-| **design-token-sync** | "sync the brand into Tailwind" | `atelier tokens` | `tokens.css`, `tailwind.config.js`, `tokens.d.ts`, Figma variables |
+| **design-token-sync** | "sync the brand into Tailwind" | `atelier tokens` | `tokens.css`, `tailwind.config.js` or a Tailwind 4 `@theme` file, `tokens.d.ts`, Figma variables |
 | **og-card-generator** | "social cards for every blog post" | `atelier og` | 1200x630 PNG per page |
 | **brand-asset-pipeline** | "favicons and app icons from mark.svg" | `atelier assets` | favicons, app icons, social covers, Steam capsules |
 | **responsive-image-pipeline** | "make the hero images responsive" | `atelier images` | AVIF + WebP at 480 to 1920px, LQIP, a `<picture>` snippet |

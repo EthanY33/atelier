@@ -3,8 +3,8 @@
  * Pure function, no I/O.
  */
 import {
-  GENERATED_BY, SLOT_GENERIC, durationEntries, easingEntries, fontEntries, formatFamily, isCssGeneric, jsString,
-  paletteEntries, propKey, radiusEntries,
+  GENERATED_BY, durationEntries, easingEntries, fontEntries, jsString, paletteEntries, propKey, radiusEntries,
+  tailwindFamilies,
 } from './shared.mjs';
 
 /**
@@ -17,11 +17,9 @@ import {
  * Keys that are not JavaScript identifiers (`brand-500`) are quoted. Each
  * fontFamily entry is one CSS family, already quoted for CSS when it is a
  * name (`'"Press Start 2P"'`), because Tailwind joins the array with ", "
- * without quoting. A generic family is appended when the stack has none
- * (sans-serif, or monospace for the mono slot); the vendor keywords
- * -apple-system and BlinkMacSystemFont stay bare but do not count as one,
- * because browsers without them skip them. All strings go through
- * jsString (JSON.stringify based), so no value can break out of its literal.
+ * without quoting; tailwindFamilies appends a generic family to a stack that
+ * has none. All strings go through jsString (JSON.stringify based), so no
+ * value can break out of its literal.
  *
  * @param {object} cfg - Brand config (palette, typography, motion, surfaces).
  * @returns {string} JavaScript file content.
@@ -30,11 +28,9 @@ export function emitTailwind(cfg) {
   const group = (name, lines) => [`      ${name}: {`, ...lines, '      },'];
   const valueLines = (entries) => entries.map(([key, value]) => `        ${propKey(key)}: ${jsString(value)},`);
 
-  const fontLines = fontEntries(cfg).map(({ key, families }) => {
-    const list = families.map(formatFamily);
-    if (!families.some(isCssGeneric)) list.push(SLOT_GENERIC[key] ?? 'sans-serif');
-    return `        ${propKey(key)}: [${list.map(jsString).join(', ')}],`;
-  });
+  const fontLines = fontEntries(cfg).map((font) => (
+    `        ${propKey(font.key)}: [${tailwindFamilies(font).map(jsString).join(', ')}],`
+  ));
   const optional = [
     ['transitionDuration', durationEntries(cfg)],
     ['transitionTimingFunction', easingEntries(cfg).entries],

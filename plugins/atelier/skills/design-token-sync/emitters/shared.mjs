@@ -227,6 +227,21 @@ export function fontEntries(cfg) {
 }
 
 /**
+ * The families of a fontEntries entry as both Tailwind emitters write them:
+ * each formatted for CSS, with a generic family appended when the stack has
+ * none (sans-serif, or monospace for the mono slot). The vendor keywords
+ * -apple-system and BlinkMacSystemFont do not count as one, because browsers
+ * without them skip them.
+ * @param {{ key: string, families: { name: string, generic: boolean }[] }} entry
+ * @returns {string[]}
+ */
+export function tailwindFamilies({ key, families }) {
+  const list = families.map(formatFamily);
+  if (!families.some(isCssGeneric)) list.push(SLOT_GENERIC[key] ?? 'sans-serif');
+  return list;
+}
+
+/**
  * The palette entries every emitter uses, with each value checked by cssColor.
  * @param {object} cfg - Brand config.
  * @returns {[string, string][]}

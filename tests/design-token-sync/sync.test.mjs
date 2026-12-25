@@ -9,7 +9,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { checkTokens, runCli, syncTokens, TARGETS, USAGE } from '../../plugins/atelier/skills/design-token-sync/index.mjs';
+import { checkTokens, parseTargets, runCli, syncTokens, TARGETS, USAGE } from '../../plugins/atelier/skills/design-token-sync/index.mjs';
 import { Ajv2020, addFormats, pluginRequire } from '../helpers/plugin-deps.mjs';
 
 const pluginRoot = fileURLToPath(new URL('../../plugins/atelier/', import.meta.url));
@@ -23,6 +23,7 @@ const validateBrand = ajv.compile(schema);
 const { stripTypeScriptTypes } = nodeModule;
 const postcss = pluginRequire('postcss');
 
+/** What a run without targets writes. tailwind-theme.css is opt-in. */
 const ALL_FILES = ['tokens.css', 'tailwind.config.js', 'tokens.d.ts', 'figma-variables.json', 'tokens.js'];
 
 const exampleBrand = JSON.parse(readFileSync(join(pluginRoot, 'examples', 'brand.json'), 'utf8'));
@@ -84,15 +85,14 @@ describe('syncTokens', () => {
     for (const brand of [edgeBrand, motionBrand, hostileEasingBrand]) expect(validateBrand(brand)).toBe(true);
   });
 
-  it('writes every file to <root>/dist/tokens by default and returns absolute paths', async () => {
+  it('writes the five default files to <root>/dist/tokens and returns absolute paths', async () => {
     const root = project();
     const written = await syncTokens({ projectRoot: root });
     expect(written).toEqual(ALL_FILES.map((f) => join(root, 'dist', 'tokens', f)));
-    for (const p of written) {
-      expect(isAbsolute(p)).toBe(true);
-      expect(existsSync(p)).toBe(true);
-    }
-    expect(TARGETS).toEqual(['css', 'tailwind', 'dts', 'figma']);
+    for (const p of written) expect(isAbsolute(p)).toBe(true);
+    expect(readdirSync(join(root, 'dist', 'tokens')).sort()).toEqual([...ALL_FILES].sort());
+    expect([...parseTargets()]).toEqual(['css', 'tailwind', 'dts', 'figma']);
+    expect(TARGETS).toEqual(['css', 'tailwind', 'dts', 'figma', 'tailwind4']);
   });
 
   // The files 1.1.1 wrote. Neither brand has motion or surfaces, so token groups
@@ -137,6 +137,18 @@ describe('syncTokens', () => {
     const dts = await syncTokens({ projectRoot: root, outDir: 'b', targets: 'dts, figma' });
     expect(dts.map((p) => p.slice(join(root, 'b').length + 1))).toEqual(['tokens.d.ts', 'figma-variables.json', 'tokens.js']);
     expect(readdirSync(join(root, 'b')).sort()).toEqual(['figma-variables.json', 'tokens.d.ts', 'tokens.js']);
+  });
+
+  it('writes tailwind-theme.css only for the tailwind4 target, and returns it last', async () => {
+    const root = project(motionBrand);
+    const [path, ...rest] = await syncTokens({ projectRoot: root, outDir: 'a', targets: 'tailwind4' });
+    expect(path).toBe(join(root, 'a', 'tailwind-theme.css'));
+    expect(rest).toEqual([]);
+    expect(readdirSync(join(root, 'a'))).toEqual(['tailwind-theme.css']);
+    expect(readFileSync(path, 'utf8')).toContain('  --ease-out: cubic-bezier(0.2, 0, 0, 1);\n');
+
+    const all = await syncTokens({ projectRoot: root, outDir: 'b', targets: TARGETS });
+    expect(all.map((p) => basename(p))).toEqual([...ALL_FILES, 'tailwind-theme.css']);
   });
 
   it('rejects unknown or empty targets before writing anything', async () => {
@@ -300,6 +312,14 @@ describe('runCli', () => {
     expect(r.code).toBe(0);
     expect(r.stderr).toBe('');
     expect(r.stdout.trim().split('\n')).toEqual([join(out, 'tokens.css'), join(out, 'tailwind.config.js')]);
+  });
+
+  it('--targets tailwind4 writes only tailwind-theme.css, and --check accepts it', async () => {
+    const root = project();
+    const r = await cli(['--root', root, '--targets', 'tailwind4']);
+    expect(r).toEqual({ code: 0, stdout: `${join(root, 'dist', 'tokens', 'tailwind-theme.css')}\n`, stderr: '' });
+    expect(readdirSync(join(root, 'dist', 'tokens'))).toEqual(['tailwind-theme.css']);
+    expect((await cli(['--root', root, '--targets', 'tailwind4', '--check'])).code).toBe(0);
   });
 
   it('warns on its own stderr about a skipped easing, writes the files and exits 0', async () => {
