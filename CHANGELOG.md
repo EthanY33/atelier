@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - design-token-sync: `atelier tokens --check` compares the token files on disk with brand.json, writes nothing, lists the stale and missing ones and exits 1 when there are any, so CI can catch a brand change without a regenerate. CRLF line endings do not count as a difference. API: `checkTokens()`, which resolves to `{ stale, missing }`. `docs/getting-started.md` has a GitHub Actions job for it.
 - design-token-sync: `atelier tokens --targets tailwind4` writes `tailwind-theme.css`, an `@theme` block for Tailwind 4 with the brand's colors, fonts, corner radii, easings and durations. Import it after `tailwindcss`: utilities such as `bg-<key>` then read `var(--color-<key>)`, so a token can change at runtime. Loading `tailwind.config.js` through `@config` still works, but writes the fixed values into the utilities. The target is opt-in, and a run without `--targets` writes the same five files as before. API: `emitTailwindTheme()`, and `TARGETS` now ends in `tailwind4`.
 
+### Changed
+
+- responsive-image-pipeline: the `<img>` in the `<picture>` snippet now has the `width` and `height` of its file, so the page holds the space and does not jump while the picture loads. **The page needs `img { max-width: 100%; height: auto; }`**, because the attributes also set the size the picture is shown at. With that rule it is as wide as its file, or as its container when that is narrower; without it, it takes its full pixel width, and CSS that sets only `max-width` stretches it. Before, the width followed `sizes`. `--no-dimensions` (API: `noDimensions: true`) prints the markup without them. A script that passes the `processImage` result to `buildPictureSnippet` gets the attributes too; a call without `images` prints what it did before.
+
 ## [1.1.1] - 2026-12-22
 
 A security and bug-fix release. Four behavior changes are marked under Security. The one most likely to need something from you: a local page that loads files from outside its own folder now has them blocked. Pass `--root` (in the GitHub Action, `root`) to widen the folder.

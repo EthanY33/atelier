@@ -104,6 +104,37 @@ describe('responsive-image-pipeline', { timeout: 30_000 }, () => {
     expect(html).not.toContain('<script>');
   });
 
+  it('buildPictureSnippet adds width and height from images, and changes nothing else', () => {
+    const opts = { basename: 'photo', widths: [300, 600], fallbackFormat: 'jpg', alt: 'A photo' };
+    const images = [300, 600].flatMap((width) => ['avif', 'webp', 'jpg'].map((format) => (
+      { path: `photo-${width}.${format}`, format, width, height: width / 1.5 }
+    )));
+    const plain = `<picture>
+  <source type="image/avif" srcset="photo-300.avif 300w, photo-600.avif 600w" sizes="100vw">
+  <source type="image/webp" srcset="photo-300.webp 300w, photo-600.webp 600w" sizes="100vw">
+  <img src="photo-600.jpg" alt="A photo" loading="lazy" decoding="async">
+</picture>`;
+    const sized = (width, height) => plain.replace('decoding="async">', `decoding="async" width="${width}" height="${height}">`);
+
+    expect(buildPictureSnippet({ ...opts, images })).toBe(sized(600, 400));
+    expect(buildPictureSnippet({ ...opts, images, noDimensions: true })).toBe(plain);
+    expect(buildPictureSnippet(opts)).toBe(plain);
+    // The size is the one of the file <img src> names: the largest listed width, not the largest file.
+    expect(buildPictureSnippet({ ...opts, widths: [300], images })).toContain('<img src="photo-300.jpg" alt="A photo" loading="lazy" decoding="async" width="300" height="200">');
+  });
+
+  it('buildPictureSnippet prints no width or height unless both are whole numbers of pixels', () => {
+    // images can come from a hand-edited .cache file or from any caller.
+    const opts = { basename: 'photo', widths: [600] };
+    const plain = buildPictureSnippet(opts);
+    for (const height of ['400" onload="alert(1)', '"><script>alert(1)</script>', '400', 0, -400, 400.5, 1e21, NaN, Infinity, null, undefined, [400]]) {
+      expect(buildPictureSnippet({ ...opts, images: [{ width: 600, height }] }), String(height)).toBe(plain);
+    }
+    for (const images of [null, 'images', {}, [], [null], [{ width: '600', height: 400 }], [{ width: 300, height: 200 }]]) {
+      expect(buildPictureSnippet({ ...opts, images }), JSON.stringify(images)).toBe(plain);
+    }
+  });
+
   it('skips unchanged sources on second run (caching)', async () => {
     const tmp = scratch();
     const inputPath = join(tmp, 'photo.png');
@@ -123,6 +154,17 @@ describe('responsive-image-pipeline', { timeout: 30_000 }, () => {
     const { cached: _a, ...firstRest } = first;
     const { cached: _b, ...secondRest } = second;
     expect(secondRest).toEqual(firstRest);
+    const snippet = buildPictureSnippet({ ...first, alt: 'x' });
+    expect(snippet).toContain('width="480" height="360"');
+    expect(buildPictureSnippet({ ...second, alt: 'x' })).toBe(snippet);
+
+    // The cache is a plain file, so what it says about a size is checked before it is printed.
+    const cachePath = join(outDir, 'photo.cache');
+    writeFileSync(cachePath, readFileSync(cachePath, 'utf8').replaceAll('"height": 360', '"height": "360\\" onload=\\"alert(1)"'));
+    const edited = await processImage(opts);
+    expect(edited.cached).toBe(true);
+    expect(edited.images[0].height).toBe('360" onload="alert(1)');
+    expect(buildPictureSnippet({ ...edited, alt: 'x' })).toBe(buildPictureSnippet({ ...first, alt: 'x', noDimensions: true }));
   });
 
   it('applies EXIF orientation before resizing', async () => {
@@ -147,6 +189,7 @@ describe('responsive-image-pipeline', { timeout: 30_000 }, () => {
       expect([m.width, m.height], f).toEqual([50, 100]);
       expect(m.orientation, f).toBeUndefined();
     }
+    expect(buildPictureSnippet({ ...result, alt: '' })).toContain('width="50" height="100"');
     const webp = readFileSync(join(outDir, 'rot-50.webp'));
     const [r, , b] = await pixel(webp, 25, 5);
     expect(r).toBeGreaterThan(200);
@@ -176,6 +219,7 @@ describe('responsive-image-pipeline', { timeout: 30_000 }, () => {
     const html = buildPictureSnippet({ ...result, alt: 'x' });
     expect(html).toContain('small-600.avif 600w');
     expect(html).not.toMatch(/1280w|1920w/);
+    expect(html).toContain('<img src="small-600.png" alt="x" loading="lazy" decoding="async" width="600" height="400">');
 
     // A source narrower than every requested width still yields one size.
     const tiny = join(tmp, 'tiny.png');

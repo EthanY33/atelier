@@ -138,6 +138,22 @@ describe('responsive-image-pipeline CLI', { timeout: 60_000 }, () => {
     expect(entry.snippet).toContain('<img src="cover-120.jpg" alt=""');
   });
 
+  it('puts the size on the <img>, and --no-dimensions leaves it out', async () => {
+    const tmp = scratch();
+    const img = join(tmp, 'a.png');
+    await image(img);
+    const argv = [img, '--out', join(tmp, 'o'), '--widths', '150', '--alt', 'x'];
+
+    const sized = await cli(...argv);
+    expect(sized.code, sized.stderr).toBe(0);
+    expect(sized.stdout).toContain('<img src="a-150.png" alt="x" loading="lazy" decoding="async" width="150" height="100">');
+
+    const plain = await cli(...argv, '--no-dimensions');
+    expect(plain.code, plain.stderr).toBe(0);
+    expect(plain.stdout).toContain('<img src="a-150.png" alt="x" loading="lazy" decoding="async">');
+    expect(plain.stdout).not.toMatch(/ (width|height)=/);
+  });
+
   it('keeps going after a failed input and exits 2', async () => {
     const tmp = scratch();
     const good = join(tmp, 'good.png');
@@ -297,7 +313,9 @@ describe('responsive-image-pipeline SKILL.md', { timeout: 60_000 }, () => {
     const inHelp = flags(help);
     expect([...inDoc].filter((f) => !inHelp.has(f))).toEqual([]);
     expect([...inHelp].filter((f) => !inDoc.has(f))).toEqual([]);
-    expect(inHelp.size).toBe(13);
+    expect(inHelp.size).toBe(14);
+    // Without this rule the width and height attributes change the layout, so both must name it.
+    for (const text of [help, skillMd]) expect(text).toContain('img { max-width: 100%; height: auto; }');
   });
 
   it('is plain ASCII prose with no em or en dashes', () => {

@@ -295,6 +295,17 @@ function isValidManifest(m) {
   );
 }
 
+/**
+ * The width and height attributes for the `<img>` whose file is `width` px wide,
+ * or '' when `images` does not say how high it is. All formats of one width
+ * have the same height, so the first entry will do. The list can come from a
+ * hand-edited .cache file or from any caller, so only a whole number is printed.
+ */
+function dimensionAttrs(images, width) {
+  const height = Array.isArray(images) ? images.find((i) => i?.width === width)?.height : undefined;
+  return Number.isSafeInteger(height) && height > 0 ? ` width="${width}" height="${height}"` : '';
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -522,6 +533,10 @@ export async function processImage({
  * is the literal stem on disk and is URL-encoded in full (a '%' becomes %25).
  * Every attribute is HTML-escaped.
  *
+ * With `images`, the `<img>` gets the width and height of its file, so the
+ * browser holds the space while it loads. They also set the size it is shown
+ * at, so the page needs `img { max-width: 100%; height: auto; }`.
+ *
  * @param {{
  *   basename: string,
  *   widths: number[],
@@ -531,10 +546,15 @@ export async function processImage({
  *   formats?: string[],
  *   baseUrl?: string,
  *   loading?: 'lazy'|'eager',
+ *   images?: Array<{ width: number, height: number }>,
+ *   noDimensions?: boolean,
  * }} opts
  *   fallbackFormat: extension of the <img src> file (default: the last of `formats`).
  *   baseUrl: prefix for every URL, e.g. '/img/' (default: bare file names).
  *     Unsafe characters are encoded; existing %XX escapes are kept.
+ *   images: the written files, as in the processImage result (default: none, so
+ *     no width and height).
+ *   noDimensions: leave width and height out (default false).
  * @returns {string}
  */
 export function buildPictureSnippet({
@@ -546,6 +566,8 @@ export function buildPictureSnippet({
   formats = DEFAULT_FORMATS,
   baseUrl = '',
   loading = 'lazy',
+  images,
+  noDimensions = false,
 } = {}) {
   if (typeof name !== 'string' || name === '') throw new TypeError('buildPictureSnippet: basename is required');
   const sorted = toWidths(widths);
@@ -561,6 +583,7 @@ export function buildPictureSnippet({
   const url = (w, ext) => escapeHtmlAttr(`${prefix}${stemUrl}-${w}.${ext}`);
   const safeSizes = escapeHtmlAttr(sizes ?? '100vw');
   const largest = sorted[sorted.length - 1];
+  const dimensions = noDimensions ? '' : dimensionAttrs(images, largest);
 
   return [
     '<picture>',
@@ -568,7 +591,7 @@ export function buildPictureSnippet({
       const srcset = sorted.map((w) => `${url(w, f)} ${w}w`).join(', ');
       return `  <source type="${FORMATS[f].mime}" srcset="${srcset}" sizes="${safeSizes}">`;
     }),
-    `  <img src="${url(largest, fallbackExt)}" alt="${escapeHtmlAttr(alt ?? '')}" loading="${loading}" decoding="async">`,
+    `  <img src="${url(largest, fallbackExt)}" alt="${escapeHtmlAttr(alt ?? '')}" loading="${loading}" decoding="async"${dimensions}>`,
     '</picture>',
   ].join('\n');
 }
@@ -598,6 +621,9 @@ Options:
       --base-url <url>   prefix for snippet URLs, e.g. /img/ (default: file names)
       --loading <mode>   lazy or eager; use eager for above-the-fold images
                          (default lazy)
+      --no-dimensions    leave width and height off the <img>. They hold the space
+                         while the picture loads, and need this CSS on the page:
+                         img { max-width: 100%; height: auto; }
       --json             print a JSON report instead of text
   -h, --help             show this help
 
@@ -614,6 +640,7 @@ const CLI_OPTIONS = {
   sizes: { type: 'string' },
   'base-url': { type: 'string' },
   loading: { type: 'string' },
+  'no-dimensions': { type: 'boolean' },
   json: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 };
@@ -761,6 +788,7 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
       sizes: v.sizes ?? '100vw',
       baseUrl: checkBaseUrl(v['base-url'] ?? ''),
       loading: v.loading ?? 'lazy',
+      noDimensions: Boolean(v['no-dimensions']),
       name: v.name === undefined ? undefined : asUsage(() => checkName(v.name)),
     };
     if (opts.loading !== 'lazy' && opts.loading !== 'eager') throw new UsageError('--loading must be lazy or eager');
@@ -799,6 +827,7 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
         sizes: opts.sizes,
         baseUrl: opts.baseUrl,
         loading: opts.loading,
+        noDimensions: opts.noDimensions,
       });
       report.push({ input: file, ok: true, ...result, snippet });
       if (!opts.json) {

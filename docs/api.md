@@ -243,7 +243,7 @@ Exit codes: 0 cards written; 2 usage or runtime error.
   `Result` is `{ cached, variants, lqip, basename, widths, skippedWidths, formats, fallback, fallbackFormat, lqipPath, source: { path, format, width, height, transparent }, images: [{ path, format, width, height }] }`. `variants` lists the `<source>` files only; `lqip` is a data URL; `fallback` and `fallbackFormat` are `null` when there is no fallback file.
 
   Throws a `TypeError` for an invalid option, an `Error` for an unreadable input, a variant larger than the format allows (AVIF 16384 px, WebP 16383 px; the message names the largest width that fits) or an output name that belongs to another source, and `SHARP_MISSING` when sharp cannot load. Files written for a failed input are removed.
-- `buildPictureSnippet(opts): string`. A `<picture>` element. Pass the `processImage` result straight in (`{ ...result, alt }`) so the srcset matches the files on disk.
+- `buildPictureSnippet(opts): string`. A `<picture>` element. Pass the `processImage` result straight in (`{ ...result, alt }`) so the srcset and the size of the `<img>` match the files on disk.
 
   | Option | Default | Meaning |
   |---|---|---|
@@ -255,6 +255,10 @@ Exit codes: 0 cards written; 2 usage or runtime error.
   | `sizes` | `'100vw'` | `sizes` attribute |
   | `baseUrl` | `''` | Prefix for every URL, such as `/img/`; existing `%XX` escapes are kept |
   | `loading` | `'lazy'` | `lazy` or `eager` |
+  | `images` | none | The `images` of a `processImage` result. The entry for the largest width gives the `<img>` its `width` and `height`; when there is none, or its height is not a positive whole number, both are left out |
+  | `noDimensions` | `false` | Leave `width` and `height` off the `<img>` |
+
+  `width` and `height` hold the space while the picture loads, and also set the size it is shown at, so the page needs `img { max-width: 100%; height: auto; }`. The picture is then as wide as its file, or as its container when that is narrower. Without the rule it takes its full pixel width instead of following `sizes`, and CSS that sets only `max-width` stretches it. With `noDimensions` the width follows `sizes`.
 
   Every attribute is HTML-escaped. Throws a `TypeError` for a missing `basename`, an unsupported `fallbackFormat` or an invalid `loading`.
 - `runCli(argv?: string[], { stdout?, stderr? }?): Promise<number>`. `stdout` and `stderr` are objects with `write(s)`.
@@ -265,7 +269,7 @@ Exit codes: 0 cards written; 2 usage or runtime error.
 atelier images <input...> --out <dir> [options]
 ```
 
-An input is an image file, a `file://` URL or a folder (its images, not recursive). Flags: `-o, --out <dir>` (required), `-w, --widths <list>`, `-f, --formats <list>`, `--fallback <fmt>` (`none` for no fallback), `--lqip-width <px>`, `--name <stem>` (one input only), `--alt <text>`, `--sizes <value>`, `--base-url <url>`, `--loading <lazy|eager>`, `--json`. Defaults match the API. In one run, inputs that share a stem get distinct names. Remote URLs are not fetched.
+An input is an image file, a `file://` URL or a folder (its images, not recursive). Flags: `-o, --out <dir>` (required), `-w, --widths <list>`, `-f, --formats <list>`, `--fallback <fmt>` (`none` for no fallback), `--lqip-width <px>`, `--name <stem>` (one input only), `--alt <text>`, `--sizes <value>`, `--base-url <url>`, `--loading <lazy|eager>`, `--no-dimensions` (no `width` and `height` on the `<img>`, for a page without the CSS above), `--json`. Defaults match the API. In one run, inputs that share a stem get distinct names. Remote URLs are not fetched.
 
 Output per source `<name>`: `<name>-<w>.avif` and `<name>-<w>.webp` per width, `<name>-<top>.jpg` or `.png` (the fallback, unless it is already a variant), `<name>-lqip.txt` (the placeholder data URL) and `<name>.cache` (the cache manifest; delete it to force regeneration). Text mode prints a summary and the snippet per input. `--json` prints one JSON array with an entry per input: `{ input, ok: true, ...Result, snippet }` or `{ input, ok: false, error }`.
 
