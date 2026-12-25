@@ -44,6 +44,7 @@ describe('brand-asset-pipeline CLI', { timeout: 30_000 }, () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toMatch(/^Usage: atelier assets/);
     expect(r.stdout).toContain('--targets');
+    expect(r.stdout).toContain('favicons, app-icons, social, steam, itch, apple, google');
     expect(r.stderr).toBe('');
   });
 
@@ -74,6 +75,15 @@ describe('brand-asset-pipeline CLI', { timeout: 30_000 }, () => {
     expect(r.stdout).toMatch(/Wrote 8 files to .*targets: favicons, steam; background fff/);
     expect(r.stdout).toContain('  steam-capsule-small.png');
     expect(readdirSync(out).sort()).toHaveLength(8);
+  });
+
+  it('--targets apple writes the App Store icon without a brand file', async () => {
+    const { mark, out } = setup();
+    const r = await run([mark, '--out', out, '--targets', 'apple']);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toBe('');
+    expect(r.stdout).toMatch(/^Wrote 1 file to .* \(targets: apple; background #110f1b\)\n {2}app-store-icon\.png\n$/);
+    expect(readdirSync(out)).toEqual(['app-store-icon.png']);
   });
 
   it('--json prints the result object with absolute paths', async () => {

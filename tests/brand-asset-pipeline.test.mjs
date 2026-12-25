@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -94,9 +94,9 @@ describe('every preset', { timeout: 60_000 }, () => {
 
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('writes all 14 files', () => {
-    expect(result.files).toHaveLength(14);
-    expect(result.targets).toEqual(['favicons', 'app-icons', 'social', 'steam']);
+  it('writes all 18 files', () => {
+    expect(result.files).toHaveLength(18);
+    expect(result.targets).toEqual(['favicons', 'app-icons', 'social', 'steam', 'itch', 'apple', 'google']);
   });
 
   it.each(allSpecs)('$name is $size$w x $h', async (spec) => {
@@ -113,8 +113,8 @@ describe('every preset', { timeout: 60_000 }, () => {
     }
   });
 
-  it('makes apple-touch-icon opaque on the background color', async () => {
-    const f = fileNamed(result.files, 'apple-touch-icon.png');
+  it.each(['apple-touch-icon.png', 'app-store-icon.png'])('makes %s opaque on the background color', async (name) => {
+    const f = fileNamed(result.files, name);
     const meta = await sharp(f).metadata();
     expect(meta.hasAlpha).toBe(false);
     expect(meta.channels).toBe(3);
@@ -122,11 +122,21 @@ describe('every preset', { timeout: 60_000 }, () => {
     expect(near(await pixel(f, 'center', 'center'), MARK_COLOR)).toBe(true);
   });
 
-  it('centres the mark on every banner', async () => {
+  it('makes google-play-icon.png opaque too, as the 32-bit PNG with alpha that Google Play asks for', async () => {
+    const f = fileNamed(result.files, 'google-play-icon.png');
+    const meta = await sharp(f).metadata();
+    expect([meta.format, meta.channels, meta.depth]).toEqual(['png', 4, 'uchar']);
+    expect((await sharp(f).stats()).isOpaque).toBe(true);
+    expect(await pixel(f, 0, 0)).toEqual([17, 15, 27, 255]);
+    expect(near(await pixel(f, 'center', 'center'), [...MARK_COLOR, 255])).toBe(true);
+  });
+
+  it('centres the mark on every banner; only the Google Play one has no alpha channel', async () => {
     for (const spec of allSpecs.filter((s) => s.w)) {
       const f = fileNamed(result.files, spec.name);
-      expect(await pixel(f, 0, 0)).toEqual([17, 15, 27, 255]);
-      expect(near(await pixel(f, 'center', 'center'), [...MARK_COLOR, 255])).toBe(true);
+      const alpha = spec.name === 'google-play-feature-graphic.png' ? [] : [255];
+      expect(await pixel(f, 0, 0)).toEqual([17, 15, 27, ...alpha]);
+      expect(near(await pixel(f, 'center', 'center'), [...MARK_COLOR, ...alpha])).toBe(true);
     }
   });
 });
@@ -216,8 +226,9 @@ describe('large and tiny canvases', { timeout: 60_000 }, () => {
     ['viewBox 0 0 1 1', 'viewBox="0 0 1 1"'],
   ])('%s renders the largest icon and the banners', async (_label, attrs) => {
     const { markSvg, outDir } = setup(RED_SVG(attrs));
-    const { files } = await generateAssets({ markSvg, outDir, targets: ['app-icons', 'social'] });
-    expect(files).toHaveLength(6);
+    const { files } = await generateAssets({ markSvg, outDir, targets: ['app-icons', 'social', 'apple'] });
+    expect(files).toHaveLength(7);
+    expect(await pixel(fileNamed(files, 'app-store-icon.png'), 'center', 'center')).toEqual([255, 0, 0]);
     expect(await pixel(fileNamed(files, 'android-chrome-512.png'), 'center', 'center')).toEqual([255, 0, 0, 255]);
     expect(await pixel(fileNamed(files, 'og-cover.png'), 'center', 'center')).toEqual([255, 0, 0, 255]);
   });
@@ -462,10 +473,10 @@ describe('brand.json defaults', { timeout: 30_000 }, () => {
     return { projectRoot: tmp, outDir: join(tmp, 'out'), cfg };
   }
 
-  it('adds steam, uses palette.bg and logos.mark from projectRoot', async () => {
+  it('adds the listed stores, uses palette.bg and logos.mark from projectRoot', async () => {
     const { projectRoot, outDir } = project({ deploy: { stores: ['itch', 'steam'] } });
     const result = await generateAssets({ projectRoot, outDir });
-    expect(result.targets).toEqual(['favicons', 'app-icons', 'social', 'steam']);
+    expect(result.targets).toEqual(['favicons', 'app-icons', 'social', 'steam', 'itch']);
     expect(result.backgroundColor).toBe('#ff0000');
     const header = fileNamed(result.files, 'steam-header.png');
     const meta = await sharp(header).metadata();
@@ -474,10 +485,62 @@ describe('brand.json defaults', { timeout: 30_000 }, () => {
     expect(await pixel(fileNamed(result.files, 'apple-touch-icon.png'), 0, 0)).toEqual([255, 0, 0]);
   });
 
-  it('leaves steam out when deploy.stores does not list it', async () => {
-    const { projectRoot, outDir } = project({ deploy: { target: 'netlify', stores: ['itch'] } });
-    const { targets } = await generateAssets({ projectRoot, outDir });
+  const DEFAULT_FILES = [
+    'favicon-16.png', 'favicon-32.png', 'favicon-48.png', 'favicon-64.png', 'favicon-180.png',
+    'apple-touch-icon.png', 'android-chrome-192.png', 'android-chrome-512.png',
+    'og-cover.png', 'twitter-cover.png', 'linkedin-cover.png',
+  ];
+
+  it.each([
+    ['no deploy section', {}],
+    ['a deploy section without stores', { deploy: { target: 'netlify' } }],
+    ['an empty store list', { deploy: { stores: [] } }],
+  ])('adds nothing to the default files for %s', async (_label, extra) => {
+    const { projectRoot, outDir } = project(extra);
+    const { files, targets } = await generateAssets({ projectRoot, outDir });
     expect(targets).toEqual(['favicons', 'app-icons', 'social']);
+    expect(files.map((f) => basename(f))).toEqual(DEFAULT_FILES);
+  });
+
+  it.each([
+    ['steam', { 'steam-header.png': [460, 215], 'steam-capsule-main.png': [616, 353], 'steam-capsule-small.png': [231, 87] }],
+    ['itch', { 'itch-cover.png': [630, 500] }],
+    ['apple', { 'app-store-icon.png': [1024, 1024] }],
+    ['google', { 'google-play-icon.png': [512, 512], 'google-play-feature-graphic.png': [1024, 500] }],
+  ])('adds only the %s files when deploy.stores lists only that store', async (store, added) => {
+    const { projectRoot, outDir } = project({ deploy: { target: 'netlify', stores: [store] } });
+    const { files, targets } = await generateAssets({ projectRoot, outDir });
+    expect(targets).toEqual(['favicons', 'app-icons', 'social', store]);
+    expect(files.map((f) => basename(f))).toEqual([...DEFAULT_FILES, ...Object.keys(added)]);
+    for (const [name, size] of Object.entries(added)) {
+      const { width, height } = await sharp(fileNamed(files, name)).metadata();
+      expect([name, width, height]).toEqual([name, ...size]);
+    }
+  });
+
+  it('adds every store the schema accepts, in schema order whatever the order in brand.json', async () => {
+    const { projectRoot, outDir } = project({ deploy: { stores: ['google', 'itch', 'steam', 'apple'] } });
+    const { targets } = await generateAssets({ projectRoot, outDir });
+    expect(targets).toEqual(['favicons', 'app-icons', 'social', 'steam', 'itch', 'apple', 'google']);
+    const schema = JSON.parse(readFileSync(new URL('../plugins/atelier/schemas/brand.schema.json', import.meta.url), 'utf8'));
+    expect(targets.slice(3)).toEqual(schema.properties.deploy.properties.stores.items.enum);
+  });
+
+  it('keeps the App Store and Google Play files opaque on a translucent palette.bg', async () => {
+    const { projectRoot, outDir } = project({ palette: { bg: '#ff000080' }, deploy: { stores: ['itch', 'apple', 'google'] } });
+    const { files } = await generateAssets({ projectRoot, outDir });
+    for (const [name, hasAlpha] of [
+      ['app-store-icon.png', false],
+      ['google-play-icon.png', true],
+      ['google-play-feature-graphic.png', false],
+    ]) {
+      const f = fileNamed(files, name);
+      const { isOpaque } = await sharp(f).stats();
+      expect([name, (await sharp(f).metadata()).hasAlpha, isOpaque]).toEqual([name, hasAlpha, true]);
+      expect((await pixel(f, 0, 0)).slice(0, 3)).toEqual([255, 0, 0]);
+    }
+    // The itch.io cover keeps the alpha, as the other banners do.
+    expect(await pixel(fileNamed(files, 'itch-cover.png'), 0, 0)).toEqual([255, 0, 0, 128]);
   });
 
   it('lets explicit options win over brand.json', async () => {

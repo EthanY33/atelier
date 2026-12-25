@@ -1,6 +1,6 @@
 ---
 name: brand-asset-pipeline
-description: Render one SVG logo mark into a PNG brand asset pack (favicons 16 to 180 px, apple-touch-icon and Android Chrome icons, Open Graph, Twitter and LinkedIn covers, Steam store capsules). With --root it takes the background color, mark path and Steam target from .atelier/brand.json. Use when bootstrapping site icons, rebranding, or making social or Steam store art.
+description: Render one SVG logo mark into a PNG brand asset pack (favicons 16 to 180 px, apple-touch-icon and Android Chrome icons, Open Graph, Twitter and LinkedIn covers, Steam capsules, an itch.io cover, an App Store icon, a Google Play icon and feature graphic). With --root it takes the background color, mark path and stores from .atelier/brand.json. Use when bootstrapping site icons, rebranding, or making social covers or store art for Steam, itch.io, the App Store or Google Play.
 ---
 
 ## Run
@@ -8,6 +8,7 @@ description: Render one SVG logo mark into a PNG brand asset pack (favicons 16 t
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" assets brand/mark.svg --out public/brand
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" assets brand/mark.svg --out public/brand --targets favicons,app-icons --bg "#0b1020"
+node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" assets brand/mark.svg --out store-art --targets apple,google
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" assets --root . --out public/brand
 ```
 
@@ -25,7 +26,7 @@ Drop `projectRoot` when the project has no `.atelier/brand.json`. Also exported:
 
 - `<mark.svg>` / `markSvg`: the mark. SVG in UTF-8 or UTF-16, or a PNG/JPEG/WebP (turned upright by its EXIF orientation). Default: brand `logos.mark`, resolved against the root. That default must be a relative path inside the root: an absolute, drive, `//host` or `../` path in brand.json is refused, so pass the mark explicitly to use a file elsewhere.
 - `--out <dir>` (`-o`) / `outDir`: required; created if missing.
-- `--targets <list>` (`-t`) / `targets` (array): any of `favicons`, `app-icons`, `social`, `steam`. Default: `favicons,app-icons,social`, plus `steam` when brand `deploy.stores` includes `steam`.
+- `--targets <list>` (`-t`) / `targets` (array): any of `favicons`, `app-icons`, `social`, `steam`, `itch`, `apple`, `google`. Default: `favicons,app-icons,social`, plus each store that brand `deploy.stores` lists.
 - `--bg <hex>` / `backgroundColor`: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`; the `#` is optional, so quote it or drop it in a shell. Default: brand `palette.bg`, else `#110f1b`.
 - `--root <dir>` / `projectRoot`: read `<dir>/.atelier/brand.json` for the defaults above. The API also takes `brand` (an object from brand-memory `loadBrand`) instead.
 - `--json`: print the result object instead of the file list.
@@ -39,8 +40,11 @@ Explicit options always win over brand.json. Relative mark and output paths reso
 - `app-icons`: `apple-touch-icon.png` 180 (opaque: mark at 80% on the background color, no alpha channel; iOS would fill transparency with black or white), `android-chrome-192.png` and `android-chrome-512.png` (transparent).
 - `social`: `og-cover.png` 1200x630, `twitter-cover.png` 1500x500, `linkedin-cover.png` 1584x396.
 - `steam`: `steam-header.png` 460x215, `steam-capsule-main.png` 616x353, `steam-capsule-small.png` 231x87.
+- `itch`: `itch-cover.png` 630x500.
+- `apple`: `app-store-icon.png` 1024, for App Store Connect (opaque, no alpha channel, because an icon that has one is refused).
+- `google`: `google-play-icon.png` 512 (opaque, saved with an alpha channel, because Google Play asks for a 32-bit PNG) and `google-play-feature-graphic.png` 1024x500 (opaque, no alpha channel).
 
-Banners (social, steam) put the mark at 50% of the short edge, centred on the background color; an 8-digit hex keeps its alpha there. The API returns `{ files, targets, backgroundColor }`. Nothing is written until every input is valid and every image has rendered, so a failure leaves the output directory untouched. Existing files with the same names are overwritten.
+The two store icons have the mark at 80%, like `apple-touch-icon.png`. Banners (social, steam, itch and the Google Play feature graphic) put it at 50% of the short edge, centred on the background color; an 8-digit hex keeps its alpha there, except in the feature graphic. The API returns `{ files, targets, backgroundColor }`. Nothing is written until every input is valid and every image has rendered, so a failure leaves the output directory untouched. Existing files with the same names are overwritten.
 
 ## Exit codes
 
@@ -56,6 +60,8 @@ Banners (social, steam) put the mark at 50% of the short edge, centred on the ba
 - A mark that renders fully transparent is an error.
 - Render density follows the SVG's own size, so 4096 px or larger canvases work.
 - `twitter-cover.png` and `linkedin-cover.png` are profile header uploads (3:1 and 4:1), not link previews. X shows `summary_large_image` at about 2:1, which `og-cover.png` fits. For per-page cards with titles, use og-card-generator.
+- The itch.io, App Store and Google Play sizes were checked on 2026-12-24 against https://itch.io/docs/creators/getting-started, https://developer.apple.com/design/human-interface-guidelines/app-icons and https://support.google.com/googleplay/android-developer/answer/9866151. Stores change their rules, so when one refuses a file, look at its page first.
+- The itch.io cover and the Google Play feature graphic are the plain mark on the brand color: valid files to start from, not finished store art. Google Play advises against a feature graphic whose branding is similar to the app icon, because it shows the two together.
 - No `favicon.ico`: Node `.ico` encoders such as `to-ico` write 24-bit BMP entries that browsers can draw as vertical RGB stripes in the tab while the OS preview looks fine, and every current browser takes PNG icons. If a legacy browser needs one, build it from the 16/32/48 PNGs (`magick favicon-16.png favicon-32.png favicon-48.png favicon.ico`) and check it in a real browser tab.
 
 `<head>` wiring, with the files served from `/brand/`:

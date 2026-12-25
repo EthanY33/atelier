@@ -277,7 +277,7 @@ Exit codes: 0 every input processed or cached; 2 usage error, or at least one in
 
 ## brand-asset-pipeline
 
-`skills/brand-asset-pipeline/index.mjs`, CLI `atelier assets`. Renders one mark into PNG icons and banners with sharp. With a brand, reads `palette.bg` (background), `logos.mark` (default mark) and `deploy.stores` (adds `steam` when it lists `steam`).
+`skills/brand-asset-pipeline/index.mjs`, CLI `atelier assets`. Renders one mark into PNG icons and banners with sharp. With a brand, reads `palette.bg` (background), `logos.mark` (default mark) and `deploy.stores` (adds the target of each store it lists).
 
 ### Exports
 
@@ -287,13 +287,13 @@ Exit codes: 0 every input processed or cached; 2 usage error, or at least one in
   |---|---|---|
   | `outDir` | required | Output directory, created if missing |
   | `markSvg` | brand `logos.mark` | The mark: SVG (UTF-8 or UTF-16) or PNG, JPEG, WebP. A `logos.mark` default must be a relative path inside the project root. |
-  | `targets` | `favicons`, `app-icons`, `social`, plus `steam` when brand `deploy.stores` lists it | Array of preset names |
+  | `targets` | `favicons`, `app-icons`, `social`, plus each store that brand `deploy.stores` lists, in the order `steam`, `itch`, `apple`, `google` | Array of preset names |
   | `backgroundColor` | brand `palette.bg`, else `#110f1b` | `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`; the `#` is optional |
   | `brand` | none | Brand object from `loadBrand` |
   | `projectRoot` | none | Reads `<projectRoot>/.atelier/brand.json` when `brand` is not given; also the base for `logos.mark` (default `process.cwd()`) |
 
   Explicit options win over the brand. Throws a `TypeError` for a missing `outDir` or mark or a wrongly typed option; an `Error` for an unknown target, a bad hex color, an unreadable mark, a `logos.mark` outside the root, a remote, network or device `<image>` link, a link over the size or count limits, or a mark that renders fully transparent; the brand-memory codes when loading brand.json; and `SHARP_MISSING`.
-- `PRESETS`. Frozen table of targets: `{ favicons, 'app-icons', social, steam }`, each an array of `{ name, size }` (square icons) or `{ name, w, h }` (banners); `opaque: true` marks `apple-touch-icon.png`.
+- `PRESETS`. Frozen table of targets: `{ favicons, 'app-icons', social, steam, itch, apple, google }`, each an array of `{ name, size }` (square icons) or `{ name, w, h }` (banners). `opaque: true` marks the files that are flattened onto the background color: `apple-touch-icon.png`, `app-store-icon.png`, `google-play-icon.png` and `google-play-feature-graphic.png`. They have no alpha channel, except `google-play-icon.png`, where `alphaChannel: true` adds a fully opaque one.
 - `runCli(argv?: string[], { stdout?, stderr? }?): Promise<number>`. `stdout` and `stderr` are objects with `write(s)`.
 
 ### CLI
@@ -310,6 +310,9 @@ atelier assets [<mark.svg>] --out <dir> [-t, --targets <list>] [--bg <hex>] [--r
 | `app-icons` | `apple-touch-icon.png` 180 (opaque), `android-chrome-192.png`, `android-chrome-512.png` |
 | `social` | `og-cover.png` 1200x630, `twitter-cover.png` 1500x500, `linkedin-cover.png` 1584x396 |
 | `steam` | `steam-header.png` 460x215, `steam-capsule-main.png` 616x353, `steam-capsule-small.png` 231x87 |
+| `itch` | `itch-cover.png` 630x500 |
+| `apple` | `app-store-icon.png` 1024 (opaque, no alpha channel) |
+| `google` | `google-play-icon.png` 512 (opaque, with an alpha channel), `google-play-feature-graphic.png` 1024x500 (opaque, no alpha channel) |
 
 No `favicon.ico` is written.
 
