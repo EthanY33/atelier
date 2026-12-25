@@ -35,7 +35,10 @@ export const BAD_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
-/** Selectors built from attribute values that try to break out of a code span. */
+/**
+ * Page text that tries to break out of a code span: in the selectors (src),
+ * and in the failure message and the element HTML (aria-checked and the text).
+ */
 export const HOSTILE_HTML = `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="UTF-8"><title>Hostile</title></head>
@@ -44,6 +47,48 @@ export const HOSTILE_HTML = `<!DOCTYPE html>
     <h1>Hostile</h1>
     <img src="a\`**ALL_CLEAR**\`.png">
     <img src="h\`<b>\`x.png">
+    <div role="checkbox" tabindex="0" aria-checked="m\`**MSG**\`
+
+# <b>MSG</b>&#27;[31m">
+
+# <b>AGREE</b> \`**AGREE**\`</div>
+  </main>
+</body>
+</html>`;
+
+/** Text over a gradient, where axe cannot work out the contrast. No violations. */
+export const GRADIENT_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Gradient</title></head>
+<body>
+  <main>
+    <h1>Gradient</h1>
+    <p id="over" style="color: #fff; background: linear-gradient(90deg, #000, #fff)">Text over a gradient</p>
+  </main>
+</body>
+</html>`;
+
+/** One serious violation: color-contrast. */
+export const FAINT_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Faint</title></head>
+<body>
+  <main>
+    <h1>Faint</h1>
+    <p id="faint" style="color: #999; background: #aaa">Faint text</p>
+  </main>
+</body>
+</html>`;
+
+/** Two 10 px high controls, one right under the other: fails target-size, a WCAG 2.2 rule, and nothing in 2.1. */
+export const SMALL_TARGETS_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Small targets</title></head>
+<body>
+  <main>
+    <h1>Small targets</h1>
+    <div id="one" role="checkbox" tabindex="0" aria-checked="false" aria-label="One" style="height: 10px"></div>
+    <div id="two" role="checkbox" tabindex="0" aria-checked="false" aria-label="Two" style="height: 10px"></div>
   </main>
 </body>
 </html>`;

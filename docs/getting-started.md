@@ -191,6 +191,7 @@ jobs:
 | `max-targets` | `25` | The most pages `target` may add up to. With more, the job fails before any audit |
 | `audits` | `a11y,ux` | Which audits to run |
 | `dynamic` | `false` | `true` adds runtime-ux-audit's Chromium pass (INP estimate, bfcache, focus, tap targets) |
+| `wcag` | the audit's default, `2.1` | WCAG version for the accessibility audit, Level A and AA: `'2.0'`, `'2.1'` or `'2.2'`. Keep the quotes, because YAML reads a bare `2.0` as `2` |
 | `brand` | none | Path to a brand.json whose `targets`, `motion` and `surfaces` set the budgets |
 | `root` | the HTML file's folder | Folder whose files a local page may load. Set it to the build folder when pages load `../` assets, or the audits skip those files. Ignored for http(s) targets |
 | `fail-on` | `serious` | The least serious finding that fails the job: `critical`, `serious`, `moderate`, `minor`, or `none` to only report. An audit that could not run always fails the job |

@@ -47,6 +47,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - html-to-video: `atelier video page.html out.gif` and `out.webp` reported success but wrote MP4 data into the file. They now write a real GIF or WebP, so `--audio` with either one, and more than 50 fps for a GIF or 90 for a WebP, now exit 2. A script that wants an MP4 under such a name can pass `--format mp4`.
+### Added
+
+- accessibility-design-audit: `--wcag <2.0|2.1|2.2>` (API: `wcagVersion`) picks the WCAG version to check, Level A and AA. The default stays 2.1; 2.2 adds axe's target size rule. It cannot be combined with `--tags`.
+- accessibility-design-audit: the report lists the rules axe could not decide under "Needs manual review", with their elements, instead of only counting them (API: `buildMarkdownReport` takes axe's `incomplete` array). When the tags include `wcag22aa` it also lists the five WCAG 2.2 criteria axe has no rule for, each with a check to make by hand.
+- GitHub Action: a new optional `wcag` input, forwarded as `--wcag` to the accessibility audit.
+
+### Changed
+
+- accessibility-design-audit: each element in the report now shows why axe listed it and its HTML, both cut short. The header names the WCAG version when the tags match one, and every report says that axe checks only part of WCAG, so a clean result is not a conformance claim. Reports get longer; `a11y-raw.json`, the default rules and the exit codes are unchanged.
 
 ## [1.1.1] - 2026-12-22
 

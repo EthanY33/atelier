@@ -320,7 +320,7 @@ Exit codes: 0 assets written; 2 usage error or failure.
 
 ## accessibility-design-audit
 
-`skills/accessibility-design-audit/index.mjs`, CLI `atelier a11y`. WCAG 2.1 A and AA audit with axe-core in headless Chromium. Does not read brand.json.
+`skills/accessibility-design-audit/index.mjs`, CLI `atelier a11y`. WCAG A and AA audit (2.1 by default) with axe-core in headless Chromium. Does not read brand.json.
 
 ### Exports
 
@@ -331,6 +331,7 @@ Exit codes: 0 assets written; 2 usage error or failure.
   | `url` | required | http(s), `file:` or `data:` URL, or a path to an HTML file |
   | `outDir` | required | Directory for `a11y-report.md` and `a11y-raw.json` |
   | `tags` | `DEFAULT_TAGS` | axe tags, array or comma-separated string; unknown tags throw |
+  | `wcagVersion` | none | `'2.0'`, `'2.1'` or `'2.2'`: run the Level A and AA tags of that WCAG version instead of `tags`. Each version includes the ones before it; `'2.1'` equals `DEFAULT_TAGS` and `'2.2'` adds `wcag22aa` |
   | `waitFor` | none | CSS selector that must be in the DOM before the audit |
   | `failOn` | `'serious'` | The least serious impact that makes `pass` false: `'critical'`, `'serious'`, `'moderate'`, `'minor'`, or `'none'` for always true. A violation without an impact never counts. |
   | `ignore` | none | axe rule ids to skip, an array or one string; an unknown id throws |
@@ -345,11 +346,11 @@ Exit codes: 0 assets written; 2 usage error or failure.
   | `onWarning` | print to stderr | `(message: string) => void`; called once per blocked local file for the first five, then once more to say that others were blocked and are not listed |
   | `browser` | launch one | A Playwright `Browser` to reuse; it is left open |
 
-  Throws an `AuditError` with one of these codes: `INPUT_NOT_FOUND`, `INPUT_IS_DIRECTORY`, `OUTSIDE_ROOT`, `INVALID_URL`, `UNSUPPORTED_SCHEME`, `INVALID_TAGS`, `UNKNOWN_TAG`, `UNKNOWN_RULE`, `NAVIGATION_FAILED`, `HTTP_ERROR`, `LOAD_TIMEOUT`, `WAIT_FOR_FAILED`, `INVALID_SELECTOR`, `ANALYZE_TIMEOUT`, `NO_RULES`. Throws `AXE_MISSING`, `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` when a prerequisite is missing, `BASELINE_INVALID` for a baseline file it cannot use, and a `TypeError` for an invalid option.
+  Throws an `AuditError` with one of these codes: `INPUT_NOT_FOUND`, `INPUT_IS_DIRECTORY`, `OUTSIDE_ROOT`, `INVALID_URL`, `UNSUPPORTED_SCHEME`, `INVALID_TAGS`, `UNKNOWN_TAG`, `UNKNOWN_RULE`, `NAVIGATION_FAILED`, `HTTP_ERROR`, `LOAD_TIMEOUT`, `WAIT_FOR_FAILED`, `INVALID_SELECTOR`, `ANALYZE_TIMEOUT`, `NO_RULES`. Throws `AXE_MISSING`, `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` when a prerequisite is missing, `BASELINE_INVALID` for a baseline file it cannot use, and a `TypeError` for an invalid option, including any other `wcagVersion` or `wcagVersion` together with `tags`.
 - `AuditError`. `Error` subclass with `name: 'AuditError'` and `code`.
 - `DEFAULT_TAGS: readonly string[]`. `['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']`.
 - `groupByImpact(violations: object[]): { critical, serious, moderate, minor, all }`. Violations without a known impact appear only in `all`.
-- `buildMarkdownReport({ url, finalUrl?, timestamp, violations, tags?, axeVersion?, incompleteCount?, failOn?, ignore?, exclude?, baseline? }): string`. The report text; `violations` is the grouped object, and `baseline` is `{ page, leftOut, notChecked?, update? }` for the `Baselined` line.
+- `buildMarkdownReport({ url, finalUrl?, timestamp, violations, tags?, axeVersion?, incomplete?, incompleteCount?, failOn?, ignore?, exclude?, baseline? }): string`. The report text; `violations` is the grouped object, and `baseline` is `{ page, leftOut, notChecked?, update? }` for the `Baselined` line. `incomplete` is axe's array of rules it could not decide, which the report lists; `incompleteCount` (default: its length) is the number in the header.
 - `runCli(argv?: string[], { stdout?, stderr? }?): Promise<number>`. `stdout` and `stderr` are objects with `write(s)`.
 
 `mdCodeSpan`, `formatTarget`, `newViolations` and `USAGE` are also exported, for the tests and the GitHub Action; they are not covered.
@@ -360,13 +361,13 @@ Exit codes: 0 assets written; 2 usage error or failure.
 atelier a11y <url|file> [outDir] [options]
 ```
 
-`[outDir]` or `-o, --out <dir>` (default `a11y-report`), `--tags <list>`, `--wait-for <selector>`, `--timeout <ms>`, `--settle-timeout <ms>`, `--analyze-timeout <ms>`, `--allow-http-error`, `--root <dir>`. A bare host such as `example.com` is not guessed; pass `https://example.com`.
+`[outDir]` or `-o, --out <dir>` (default `a11y-report`), `--wcag <2.0|2.1|2.2>` (default 2.1) or `--tags <list>`, `--wait-for <selector>`, `--timeout <ms>`, `--settle-timeout <ms>`, `--analyze-timeout <ms>`, `--allow-http-error`, `--root <dir>`. A bare host such as `example.com` is not guessed; pass `https://example.com`.
 
 `--fail-on <critical|serious|moderate|minor|none>` (default `serious`), `--ignore <rule-id>` and `--exclude <selector>` set the options `failOn`, `ignore` and `exclude`. Repeat the last two to give more than one. The report names each of the three that is not the default.
 
 `--baseline <file>` and `--update-baseline` set `baseline` and `updateBaseline`. See [Audit baseline](#audit-baseline).
 
-Writes `<outDir>/a11y-report.md` (counts, then one section per impact with up to 5 selectors per rule) and `<outDir>/a11y-raw.json` (the full axe result, which keeps the violations that a baseline leaves out; with either baseline flag, each element also has axe's `ancestry`). stdout: `Report written to: <path>`, then `Violations: critical N, serious N, moderate N, minor N`, then the `Baseline` lines when a baseline flag is given.
+Writes `<outDir>/a11y-report.md` (WCAG version and counts, one section per impact with up to 5 elements per rule, the rules that need manual review and, when the tags include `wcag22aa`, the WCAG 2.2 criteria axe has no rule for) and `<outDir>/a11y-raw.json` (the full axe result, which keeps the violations that a baseline leaves out; with either baseline flag, each element also has axe's `ancestry`). stdout: `Report written to: <path>`, then `Violations: critical N, serious N, moderate N, minor N`, then the `Baseline` lines when a baseline flag is given.
 
 Exit codes: 0 no critical or serious violations, by default, or none at the `--fail-on` level or worse, and with `--update-baseline` whatever was found; 1 at least one; 2 usage error or the audit could not run, whatever the other flags say.
 
@@ -494,6 +495,7 @@ Exit codes: 0 no critical or serious findings, by default, or none at the `--fai
 | `max-targets` | `25` | The most pages `target` may add up to |
 | `audits` | `a11y,ux` | Audits to run, separated by commas or newlines |
 | `dynamic` | `false` | `true` runs `atelier ux` with `--dynamic` |
+| `wcag` | the audit's default, `2.1` | `--wcag` of `atelier a11y`: `'2.0'`, `'2.1'` or `'2.2'`. Quote it, because YAML reads a bare `2.0` as `2`. |
 | `brand` | none | `--brand` of `atelier ux`, which reads `./.atelier/brand.json` without it |
 | `root` | the HTML file's folder | `--root` of both audits |
 | `fail-on` | `serious` | `--fail-on` of both audits |

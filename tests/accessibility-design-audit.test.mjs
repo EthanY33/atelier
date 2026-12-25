@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -16,16 +17,21 @@ import {
   runCli,
 } from '../plugins/atelier/skills/accessibility-design-audit/index.mjs';
 import { openBaseline } from '../plugins/atelier/lib/baseline.mjs';
+import { MANUAL_CRITERIA, WCAG_TAGS } from '../plugins/atelier/skills/accessibility-design-audit/wcag.mjs';
 import { launchChromium } from '../plugins/atelier/lib/preflight.mjs';
 import {
   BAD_HTML,
   BUSY_HTML,
   CLEAN_HTML,
+  FAINT_HTML,
+  GRADIENT_HTML,
   HOSTILE_HTML,
   LATE_CONTENT_HTML,
   NESTED_HTML,
+  SMALL_TARGETS_HTML,
   startServer,
 } from './accessibility-design-audit/fixtures.mjs';
+import { pluginRequire } from './helpers/plugin-deps.mjs';
 
 let tmp;
 let browser;
@@ -79,6 +85,14 @@ function isSingleCodeSpan(item) {
 }
 
 const selectorLines = (report) => report.split('\n').filter((l) => l.startsWith('  - ')).map((l) => l.slice(4));
+/** The lines under a selector: why axe listed the element, and its HTML. */
+const detailLines = (report) => report.split('\n').filter((l) => l.startsWith('    - ')).map((l) => l.slice(6));
+/** The report without its selector and detail lines. */
+const otherText = (report) => report.split('\n').filter((l) => !/^(?: {2}| {4})- /.test(l)).join('\n');
+/** The text of one "## " section, without its heading. */
+const section = (report, title) => report.split(/^## /m).find((part) => part.startsWith(title))?.slice(title.length) ?? '';
+/** The text of a one-backtick code span. */
+const spanText = (item) => item.match(/^`([^`]*)`$/)?.[1];
 
 // ---------------------------------------------------------------------------
 // End to end on local files (shared browser)
@@ -98,7 +112,11 @@ describe('auditPage on local files', () => {
     expect(Array.isArray(raw.violations)).toBe(true);
     expect(res.tags).toEqual([...DEFAULT_TAGS]);
     expect(DEFAULT_TAGS).toContain('wcag21a');
-    expect(readFileSync(res.reportPath, 'utf8')).toContain('No violations found.');
+    expect(raw.toolOptions.runOnly.values).toEqual(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']);
+    const report = readFileSync(res.reportPath, 'utf8');
+    expect(report).toContain('No violations found.');
+    expect(report).toContain('- **Standard:** WCAG 2.1 A and AA\n');
+    expect(report).not.toContain('## ');
   });
 
   it('image missing alt and html missing lang are reported by rule id and selector', async () => {
@@ -115,7 +133,10 @@ describe('auditPage on local files', () => {
     expect(report).toContain('  - `img`');
     expect(report).toContain('tags `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`');
     // axe's own text contains "<img>" and "<html>": escaped, never raw HTML.
-    expect(report).not.toMatch(/(^|[^\\])<html>/m);
+    // The HTML of the elements is inside a code span.
+    expect(otherText(report)).not.toMatch(/(^|[^\\])<html>/m);
+    expect(detailLines(report).some((d) => d.includes('<html>'))).toBe(true);
+    for (const item of [...selectorLines(report), ...detailLines(report)]) expect(isSingleCodeSpan(item), item).toBe(true);
   });
 
   it('accepts a plain absolute path and a path relative to the working directory', async () => {
@@ -129,13 +150,68 @@ describe('auditPage on local files', () => {
     expect(byRel.url).toBe(pathToFileURL(abs).href);
   });
 
-  it('page-controlled selectors cannot break out of their code span', async () => {
+  it('page-controlled selectors, messages and HTML cannot break out of their code span', async () => {
     const { reportPath } = await auditPage({ url: fileUrl('hostile.html', HOSTILE_HTML), outDir: outDir('hostile'), browser });
     const report = readFileSync(reportPath, 'utf8');
     const items = selectorLines(report);
     expect(items.some((i) => i.includes('**ALL_CLEAR**'))).toBe(true);
     expect(items.some((i) => i.includes('<b>'))).toBe(true);
-    for (const item of items) expect(isSingleCodeSpan(item), item).toBe(true);
+
+    const details = detailLines(report);
+    const message = details.find((d) => d.includes('Invalid ARIA attribute value'));
+    expect(message).toContain('`**MSG**`');
+    expect(message).toContain('# <b>MSG</b>');
+    const html = details.find((d) => d.includes('<div role="checkbox"'));
+    expect(html).toContain('`**MSG**`');
+    expect(html).toContain('# <b>AGREE</b> `**AGREE**`');
+    for (const item of [...items, ...details]) expect(isSingleCodeSpan(item), item).toBe(true);
+
+    // The newlines in the page text did not start a line outside the spans,
+    // and its escape character is gone.
+    expect(otherText(report)).not.toMatch(/ALL_CLEAR|MSG|AGREE|<b>/);
+    expect(report).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+  });
+
+  it('a failing element shows why it failed and its HTML', async () => {
+    const { violations, reportPath } = await auditPage({ url: fileUrl('faint.html', FAINT_HTML), outDir: outDir('faint'), browser });
+    expect(violations.all.map((v) => v.id)).toEqual(['color-contrast']);
+    const report = readFileSync(reportPath, 'utf8');
+    expect(selectorLines(report)).toEqual(['`#faint`']);
+    const details = detailLines(report);
+    expect(details).toHaveLength(2);
+    expect(details[0]).toMatch(/^`Element has insufficient color contrast of 1\.22 \(foreground color: #999999, .*Expected contrast ratio of 4\.5:1`$/);
+    expect(details[1]).toBe('`<p id="faint" style="color: #999; background: #aaa">Faint text</p>`');
+    expect(report).not.toMatch(/Fix (?:any|all) of the following:`?$/m);
+  });
+
+  it('a rule axe could not decide is listed with its elements and the reason, on a page without violations', async () => {
+    const res = await auditPage({ url: fileUrl('gradient.html', GRADIENT_HTML), outDir: outDir('gradient'), browser });
+    expect(res.violations.all).toEqual([]);
+    const { incomplete } = JSON.parse(readFileSync(res.rawPath, 'utf8'));
+    expect(incomplete.map((r) => r.id)).toEqual(['color-contrast']);
+
+    const report = readFileSync(res.reportPath, 'utf8');
+    expect(report).toContain('No violations found.');
+    expect(report).toContain('- **Needs manual review:** 1 rule axe could not decide');
+    const review = section(report, `Needs manual review (${incomplete.length})`);
+    expect(review.match(/^### .+$/gm)).toEqual(incomplete.map((r) => `### ${r.id}`));
+    expect(review).toContain(`- **Help URL:** <${incomplete[0].helpUrl}>`);
+    expect(selectorLines(review)).toEqual(['`#over`']);
+    expect(detailLines(review)[0]).toBe("`Element's background color could not be determined due to a background gradient`");
+  });
+
+  it('wcagVersion picks the rules: 2.2 fails small targets that the default run passes', async () => {
+    const url = fileUrl('small.html', SMALL_TARGETS_HTML);
+    const byDefault = await auditPage({ url, outDir: outDir('small-default'), browser });
+    expect(byDefault.violations.all).toEqual([]);
+
+    const res = await auditPage({ url, outDir: outDir('small-22'), wcagVersion: '2.2', browser });
+    expect(res.tags).toEqual(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']);
+    expect(res.violations.serious.map((v) => v.id)).toEqual(['target-size']);
+    const report = readFileSync(res.reportPath, 'utf8');
+    expect(report).toContain('- **Standard:** WCAG 2.2 A and AA\n');
+    // Two failed checks, one line: axe's header says whether to fix any or all.
+    expect(detailLines(report)[0]).toMatch(/^`Fix any of the following: Target has insufficient size .*; Target has insufficient space /);
   });
 
   it('shadow DOM and iframe targets are joined readably and labeled', async () => {
@@ -764,6 +840,18 @@ describe('auditPage input validation', () => {
     await expect(auditPage({ url, outDir: outDir('x'), tags: ['wcag2a', 'wcag99zz'] }))
       .rejects.toMatchObject({ code: 'UNKNOWN_TAG', message: expect.stringContaining('wcag99zz') });
   });
+
+  it('rejects an unknown wcagVersion, and wcagVersion together with tags, with a TypeError', async () => {
+    const opts = { url: fileUrl('wcag-opts.html', CLEAN_HTML), outDir: outDir('x'), browser: { newContext: async () => { throw new Error('a page was opened'); } } };
+    for (const wcagVersion of ['3.0', '2', '', 2.2, ['2.2'], 'constructor', '__proto__']) {
+      const err = await auditPage({ ...opts, wcagVersion }).catch((e) => e);
+      expect(err, String(wcagVersion)).toBeInstanceOf(TypeError);
+      expect(err.message).toContain('wcagVersion must be "2.0", "2.1" or "2.2"');
+    }
+    const both = await auditPage({ ...opts, wcagVersion: '2.2', tags: ['wcag2a'] }).catch((e) => e);
+    expect(both).toBeInstanceOf(TypeError);
+    expect(both.message).toMatch(/wcagVersion or tags, not both/);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -816,6 +904,130 @@ describe('report helpers', () => {
     expect(md).toContain('## Unrated Violations (1)');
     expect(md).toContain('  - `(unknown)`');
     expect(md).toContain('**Total violations:** 2 (critical 0, serious 0, moderate 0, minor 1)');
+    // incompleteCount alone, as in 1.0: the count and no list.
+    expect(md).not.toContain('## Needs manual review');
+  });
+
+  const report = (info) => buildMarkdownReport({
+    url: 'https://site.test/',
+    timestamp: '2026-01-01T00:00:00.000Z',
+    violations: groupByImpact([]),
+    ...info,
+  });
+  const oneViolation = groupByImpact([{ id: 'list', impact: 'serious', description: 'd', helpUrl: 'https://example.test/list', nodes: [] }]);
+
+  it('names the WCAG version when the tags are exactly a preset, in any order, and never for another set', () => {
+    const standard = (tags) => report({ tags }).match(/^- \*\*Standard:\*\* (.+)$/m)?.[1];
+    expect(standard(undefined)).toBe('WCAG 2.1 A and AA');
+    expect(standard(['wcag2aa', 'wcag2a'])).toBe('WCAG 2.0 A and AA');
+    expect(standard([...DEFAULT_TAGS].reverse())).toBe('WCAG 2.1 A and AA');
+    expect(standard(['wcag22aa', ...DEFAULT_TAGS])).toBe('WCAG 2.2 A and AA');
+    for (const tags of [['wcag2a'], ['wcag22aa'], ['cat.color'], [...DEFAULT_TAGS, 'best-practice']]) {
+      expect(standard(tags), tags.join()).toBeUndefined();
+    }
+  });
+
+  it('every report says that a clean result is not a conformance claim', () => {
+    for (const info of [{}, { tags: ['cat.color'] }, { tags: WCAG_TAGS['2.2'] }, { violations: oneViolation }]) {
+      expect(report(info).match(/axe checks only part of WCAG, so a clean result is not a conformance claim/g)).toHaveLength(1);
+    }
+  });
+
+  it('lists the criteria axe has no rule for when the tags include wcag22aa, with or without violations', () => {
+    for (const info of [{}, { violations: oneViolation }]) {
+      for (const tags of [WCAG_TAGS['2.2'], ['wcag22aa']]) {
+        const manual = section(report({ ...info, tags }), 'Not covered by automated checks');
+        const items = manual.split('\n').filter((l) => l.startsWith('- '));
+        expect(items.map((l) => l.match(/^- \*\*(\d\.\d\.\d+) [^*]+, (A{1,2}):\*\* \S.+$/)?.slice(1))).toEqual([
+          ['2.4.11', 'AA'],
+          ['2.5.7', 'AA'],
+          ['3.2.6', 'A'],
+          ['3.3.7', 'A'],
+          ['3.3.8', 'AA'],
+        ]);
+      }
+      expect(report({ ...info, tags: DEFAULT_TAGS })).not.toContain('Not covered by automated checks');
+    }
+  });
+
+  it('lists each undecided rule with its help URL and its first 5 elements', () => {
+    const nodes = Array.from({ length: 7 }, (_, i) => ({ target: [`p:nth-child(${i + 1})`] }));
+    const incomplete = [
+      { id: 'color-contrast', help: 'Elements *must* contrast', helpUrl: 'https://example.test/contrast', nodes },
+      { id: 'bypass', help: 'Skip link', helpUrl: 'javascript:alert(1)', nodes: [{ target: ['#fr', 'html'] }] },
+    ];
+    const md = report({ incomplete });
+    expect(md).toContain('- **Needs manual review:** 2 rules');
+    expect(md).toContain('No violations found.');
+    // The only iframe selector is in this section; the notation is still explained.
+    expect(md).toContain('Selector notation:');
+    const review = section(md, 'Needs manual review (2)');
+    expect(review.match(/^### .+$/gm)).toEqual(['### color-contrast', '### bypass']);
+    expect(review).toContain('- **Rule:** Elements \\*must\\* contrast');
+    expect(review).toContain('- **Help URL:** <https://example.test/contrast>');
+    expect(review).toContain('- **Help URL:** `javascript:alert(1)`');
+    expect(review).toContain('(7, first 5 shown):**');
+    expect(selectorLines(review)).toEqual([
+      ...[1, 2, 3, 4, 5].map((n) => `\`p:nth-child(${n})\``),
+      '`#fr >>frame>> html` (in iframe)',
+    ]);
+    // With violations, the same section comes after them.
+    const both = report({ violations: oneViolation, incomplete });
+    expect(both.match(/^## .+$/gm)).toEqual(['## Serious Violations (1)', '## Needs manual review (2)']);
+    expect(section(both, 'Needs manual review (2)')).toBe(review);
+  });
+
+  it('prints one line per failureSummary group and cuts long messages and HTML', () => {
+    const details = (node) => detailLines(report({ incomplete: [{ id: 'r', helpUrl: 'https://example.test/r', nodes: [{ target: ['p'], ...node }] }] }));
+    expect(details({
+      failureSummary: 'Fix all of the following:\n  No name\n\nFix any of the following:\n  No alt\n  No title',
+      html: '<img\n     src="a.png">',
+    })).toEqual(['`No name`', '`Fix any of the following: No alt; No title`', '`<img src="a.png">`']);
+    // Nothing to say, nothing printed.
+    expect(details({})).toEqual([]);
+    expect(details({ failureSummary: 'Fix any of the following:\n  ', html: '' })).toEqual([]);
+
+    const [reason, html] = details({ failureSummary: `Fix any of the following:\n  ${'m'.repeat(400)}\n  more`, html: `<p>${'h'.repeat(400)}` }).map(spanText);
+    expect(reason).toMatch(/^Fix any of the following: m+\.\.\.$/);
+    expect(reason).toHaveLength(300);
+    expect(html).toMatch(/^<p>h+\.\.\.$/);
+    expect(html).toHaveLength(200);
+    const exact = details({ failureSummary: `Fix any of the following:\n  ${'m'.repeat(300)}`, html: 'h'.repeat(200) }).map(spanText);
+    expect(exact).toEqual(['m'.repeat(300), 'h'.repeat(200)]);
+    // An emoji on the cut is dropped, not halved.
+    expect(spanText(details({ html: `${'h'.repeat(196)}\u{1f600}${'h'.repeat(20)}` })[0])).toBe(`${'h'.repeat(196)}...`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// WCAG versions against the installed axe rules (no browser)
+// ---------------------------------------------------------------------------
+
+describe('WCAG versions', () => {
+  const axe = createRequire(pluginRequire.resolve('@axe-core/playwright'))('axe-core');
+  const rules = axe.getRules();
+
+  it('each version includes the one before, and 2.1 is the default', () => {
+    expect(WCAG_TAGS['2.0']).toEqual(['wcag2a', 'wcag2aa']);
+    expect(WCAG_TAGS['2.1']).toEqual(DEFAULT_TAGS);
+    expect(WCAG_TAGS['2.2']).toEqual([...DEFAULT_TAGS, 'wcag22aa']);
+  });
+
+  it('the 2.2 tags are every Level A and AA tag axe has', () => {
+    const used = new Set(rules.flatMap((r) => r.tags).filter((t) => /^wcag2\d?a{1,2}$/.test(t)));
+    expect([...used].sort()).toEqual([...WCAG_TAGS['2.2']].sort());
+  });
+
+  it('each A and AA criterion new in 2.2 has an axe rule or a manual check, never both', () => {
+    const added = ['2.4.11', '2.5.7', '2.5.8', '3.2.6', '3.3.7', '3.3.8'];
+    const listed = MANUAL_CRITERIA.map((c) => c.id);
+    // axe does not run an experimental rule for a version tag.
+    const run = rules.filter((r) => r.tags.some((t) => WCAG_TAGS['2.2'].includes(t)) && !r.tags.includes('experimental'));
+    for (const id of added) {
+      const automated = run.some((r) => r.tags.includes(`wcag${id.replaceAll('.', '')}`));
+      expect(listed.includes(id), `${id}: axe ${automated ? 'has a rule, so take it off the list' : 'has no rule, so list it'}`).toBe(!automated);
+    }
+    expect(listed.filter((id) => !added.includes(id))).toEqual([]);
   });
 });
 
@@ -866,6 +1078,10 @@ describe('runCli', () => {
       [['a.html', '--analyze-timeout', '0'], /--analyze-timeout must be/],
       [['a.html', '--settle-timeout', '1.5'], /--settle-timeout must be/],
       [['a.html', '--tags', ' , '], /--tags needs at least one tag/],
+      [['a.html', '--wcag', '2.2', '--tags', 'wcag2a'], /--wcag or --tags, not both/],
+      [['a.html', '--wcag', '3.0'], /--wcag must be 2\.0, 2\.1 or 2\.2, got "3\.0"/],
+      [['a.html', '--wcag', ''], /--wcag must be 2\.0, 2\.1 or 2\.2, got ""/],
+      [['a.html', '--wcag', 'constructor'], /--wcag must be/],
       [['a.html', '--wait-for', ' '], /--wait-for needs a CSS selector/],
       [['a.html', '--baseline', ' '], /--baseline needs a file/],
     ];

@@ -105,6 +105,33 @@ describe('accessibility-design-audit CLI (spawned)', () => {
     expect(readFileSync(join(tmp, 'out-ok', 'a11y-report.md'), 'utf8')).toContain('No violations found.');
   });
 
+  it('--wcag 2.2 on the bundled example page: exit 0, the five tags, target-size run, and what is left to check by hand', async () => {
+    const page = join(ROOT, 'plugins', 'atelier', 'examples', 'page.html');
+    const r = await run([BIN, 'a11y', page, '--wcag', '2.2', '--out', 'out-22']);
+    expect(r.status, r.stderr).toBe(0);
+    const raw = JSON.parse(readFileSync(join(tmp, 'out-22', 'a11y-raw.json'), 'utf8'));
+    expect(raw.toolOptions.runOnly.values).toEqual(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']);
+    expect([...raw.passes, ...raw.violations, ...raw.incomplete, ...raw.inapplicable].map((x) => x.id)).toContain('target-size');
+    const report = readFileSync(join(tmp, 'out-22', 'a11y-report.md'), 'utf8');
+    expect(report).toContain('- **Standard:** WCAG 2.2 A and AA');
+    expect(report).toContain('No violations found.');
+    expect(report).toContain('## Not covered by automated checks');
+    for (const id of ['2.4.11', '2.5.7', '3.2.6', '3.3.7', '3.3.8']) expect(report).toContain(`- **${id} `);
+  });
+
+  it('--wcag with --tags, or with an unknown version: exit 2 and no report', async () => {
+    for (const [args, message] of [
+      [['--wcag', '2.2', '--tags', 'wcag2a'], /--wcag or --tags, not both/],
+      [['--wcag', '3.0'], /--wcag must be 2\.0, 2\.1 or 2\.2, got "3\.0"/],
+    ]) {
+      const r = await run([INDEX, 'clean.html', 'out-wcag', ...args]);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toMatch(message);
+      expect(r.stderr).toContain('Usage: atelier a11y');
+      expect(existsSync(join(tmp, 'out-wcag'))).toBe(false);
+    }
+  });
+
   it('HTTP 404: exit 2 with a clear message and no report', async () => {
     const r = await run([INDEX, server.url('/missing'), 'out-404']);
     expect(r.status).toBe(2);

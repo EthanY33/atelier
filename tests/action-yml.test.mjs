@@ -78,6 +78,13 @@ describe('action.yml inputs and outputs', () => {
   });
 });
 
+describe('action.yml wcag input', () => {
+  it('is optional, empty by default, and reaches the audits step', () => {
+    expect(action).toMatch(/^ {2}wcag:\n {4}description: .+\n {4}default: ''$/m);
+    expect(action).toMatch(/^ {8}WCAG: \$\{\{ inputs\.wcag \}\}$/m);
+  });
+});
+
 // Prove the resolved bash inherits the environment and can run node. The WSL
 // launcher on Windows answers --version but sees neither env nor Windows paths.
 const probe = spawnSync(
@@ -151,6 +158,7 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
         AUDITS: audits,
         DYNAMIC: 'false',
         BRAND: '',
+        WCAG: '',
         ROOT: '',
         OUT: 'out',
         FAIL_ON: '',
@@ -319,6 +327,13 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
       expect(r.stdout).toContain('ran a11y page.html --out out/a11y\n');
       expect(r.stdout).toContain('ran ux page.html --out out/ux\n');
     }
+  });
+
+  it('passes --wcag to the a11y audit only, and only when WCAG is set', () => {
+    const r = run('a11y,ux', { WCAG: '2.2' });
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.stdout).toContain('ran a11y page.html --out out/a11y --wcag 2.2\n');
+    expect(r.stdout).toContain('ran ux page.html --out out/ux\n');
   });
 
   it('still exits 2 when the input is only newlines', () => {

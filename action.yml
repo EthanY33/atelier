@@ -18,6 +18,9 @@ inputs:
   dynamic:
     description: Also run runtime-ux-audit's dynamic pass in Chromium (slower).
     default: 'false'
+  wcag:
+    description: WCAG version for the a11y audit, '2.0', '2.1' or '2.2' (quoted, because YAML reads 2.0 as 2). Default is the audit's own default, 2.1.
+    default: ''
   brand:
     description: Path to a brand.json whose targets and motion sections set the budgets.
     default: ''
@@ -109,6 +112,7 @@ runs:
         MAX_TARGETS: ${{ inputs.max-targets }}
         AUDITS: ${{ inputs.audits }}
         DYNAMIC: ${{ inputs.dynamic }}
+        WCAG: ${{ inputs.wcag }}
         BRAND: ${{ inputs.brand }}
         ROOT: ${{ inputs.root }}
         FAIL_ON: ${{ inputs.fail-on }}
@@ -155,6 +159,7 @@ runs:
             a11y)
               ran=$((ran + 1))
               args=("$page" --out "$dir/a11y")
+              [ -n "$WCAG" ] && args+=(--wcag "$WCAG")
               [ -n "$ROOT" ] && args+=(--root "$ROOT")
               [ -n "$FAIL_ON" ] && args+=("--fail-on=$FAIL_ON")
               [ -n "$BASELINE" ] && args+=("--baseline=$BASELINE")
