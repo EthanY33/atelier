@@ -511,7 +511,7 @@ export const vtaDuplicateNames = {
       if (!name) continue;
       const selectors = Array.isArray(e.selectors) ? e.selectors.map(String).slice(0, MAX_LISTED) : [];
       out.push({
-        node: ctx.ref.dynamic({ selector: selectors[0] ?? 'document', snippet: `view-transition-name: ${name}` }),
+        node: ctx.ref.dynamic({ selector: selectors[0] ?? 'document', snippet: `view-transition-name: ${name}`, ignore: e.ignore }),
         message: `view-transition-name "${name}" is on more than one rendered element, so the browser skips the transition.`,
         confidence: 'high',
         data: { elements: selectors, name },

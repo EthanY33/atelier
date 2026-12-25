@@ -423,7 +423,7 @@ Exit codes: 0 video written; 2 usage or runtime error.
 
 ## runtime-ux-audit
 
-`skills/runtime-ux-audit/index.mjs`, CLI `atelier ux`. Audits a page for runtime UX problems with 65 rules in four areas: `transitions`, `inp`, `panels`, `mobile`. The static pass parses HTML, CSS and JS and never runs page code; `dynamic` adds a Chromium pass. Budgets come from brand.json `targets.minTapPx` (default 24), `targets.inpBudgetMs` (200), `surfaces.zIndexMax` (100) and `motion.duration` tokens; `targets.lcpBudgetMs` and `targets.clsBudget` are validated and echoed but no rule reads them. The skill validates only these fields, with the schema's ranges.
+`skills/runtime-ux-audit/index.mjs`, CLI `atelier ux`. Audits a page for runtime UX problems with 67 rules in four areas: `transitions`, `inp`, `panels`, `mobile`. The static pass parses HTML, CSS and JS and never runs page code; `dynamic` adds a Chromium pass. Budgets come from brand.json `targets.minTapPx` (default 24), `targets.inpBudgetMs` (200), `surfaces.zIndexMax` (100) and `motion.duration` tokens; `targets.lcpBudgetMs` and `targets.clsBudget` are validated and echoed but no rule reads them. The skill validates only these fields, with the schema's ranges.
 
 ### Exports
 
@@ -481,7 +481,7 @@ atelier ux <url|file> [outDir] [options]
 
 Writes `<outDir>/ux-report.md` and `<outDir>/ux-raw.json`. stdout: `Report written to: <path>`, `Violations: critical N, serious N, moderate N, minor N`, under `--dynamic` `INP est.: N ms (budget M ms)`, and the `Baseline` lines when a baseline flag is given. When a same-origin stylesheet or script could not be loaded or parsed, stderr gets one `atelier: warning: ...` line with the counts and the report a `Not read:` line under `Pass:`; stdout, `ux-raw.json` and the exit code stay the same. The same inputs and timestamp give byte-identical files.
 
-Suppression: `data-atelier-ignore="<rule-id>"` on an element or an ancestor, `/* atelier-ignore <rule-id> */` before a CSS rule or declaration, or `// atelier-ignore <rule-id>` on or above a JS line. Without an id the marker suppresses every rule at that spot.
+Suppression: `data-atelier-ignore="<rule-id>"` on an element or an ancestor, `/* atelier-ignore <rule-id> */` before a CSS rule or declaration, or `// atelier-ignore <rule-id>` on or above a JS line. Without an id the marker suppresses every rule at that spot. For a finding measured under `--dynamic`, the marker is read in the browser when the element is found.
 
 Exit codes: 0 no critical or serious findings, by default, or none at the `--fail-on` level or worse, and with `--update-baseline` whatever was found; 1 at least one; 2 usage error or the audit could not run, whatever the other flags say. "Needs review" findings (`incomplete`) never fail the audit.
 

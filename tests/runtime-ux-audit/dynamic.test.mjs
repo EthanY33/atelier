@@ -9,13 +9,18 @@ import net from 'node:net';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Ajv2020, addFormats } from '../helpers/plugin-deps.mjs';
-import { FIXED_TS, FIXTURES_DIR, SKILL_DIR, chromiumAvailable, tempDir, withServer, writeFiles } from './helpers.mjs';
-import { auditRuntimeUx } from '../../plugins/atelier/skills/runtime-ux-audit/index.mjs';
+import { Ajv2020, addFormats, pluginRequire } from '../helpers/plugin-deps.mjs';
+import {
+  FIXED_TS, FIXTURES_DIR, REPO_ROOT, SKILL_DIR, chromiumAvailable, contextFor, runRule, tempDir, withServer, writeFiles,
+} from './helpers.mjs';
+import { RULES, auditRuntimeUx } from '../../plugins/atelier/skills/runtime-ux-audit/index.mjs';
 import { emptyFacts, runDynamicPass } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/index.mjs';
 import { summarizeInteractions } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/inp.mjs';
 import { contentTypeFor, hasHiddenSegment, startServer } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/serve.mjs';
-import { LAUNCH_OPTIONS, cleanEntries, cleanLoaf, cleanSweep, errorMessage } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/probes.mjs';
+import {
+  LAUNCH_OPTIONS, cleanEntries, cleanLoaf, cleanReflow, cleanSweep, cleanTextSpacing, errorMessage, freshLoad, probeReflow, probeTextSpacing,
+} from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/probes.mjs';
+import { launchUxChromium } from '../../plugins/atelier/skills/runtime-ux-audit/lib/browser.mjs';
 import { UxAuditError } from '../../plugins/atelier/skills/runtime-ux-audit/lib/errors.mjs';
 import { buildHtmlModel } from '../../plugins/atelier/skills/runtime-ux-audit/lib/html-model.mjs';
 import { normalizeText } from '../../plugins/atelier/skills/runtime-ux-audit/lib/collect.mjs';
@@ -44,6 +49,9 @@ describe('summarizeInteractions', () => {
       belowThreshold: false,
       worst: { name: 'click', target: 'button.a', inputDelayMs: 10, processingMs: 70, presentationMs: 16 },
     });
+    // With what data-atelier-ignore says there.
+    const marked = { ...ev(3, 'click', 500, 200, 500, 700, '#c'), ignore: ['inp-estimate-over-budget'] };
+    expect(summarizeInteractions([ev(1, 'click', 100, 96), marked]).worst).toMatchObject({ target: '#c', ignore: marked.ignore });
   });
 
   it('skips one outlier per 50 interactions (interactionCount 120 picks index 2)', () => {
@@ -280,6 +288,32 @@ describe('fact sanitizers', () => {
     expect(() => cleanSweep(null)).toThrow(/no data/);
   });
 
+  it('cleanReflow and cleanTextSpacing keep the contract shape and drop hostile values', () => {
+    const long = 'x'.repeat(5000);
+    const offender = { selector: '#box', tag: 'div', width: 600.4, past: 279.6, text: false, exempt: false };
+    const reflow = cleanReflow({ clientWidth: 320, scrollWidth: 600.2, vertical: 'yes', clipped: 1, offenders: [offender, null, { selector: long, tag: {}, width: -4, past: Number.NaN, text: 1, exempt: true }] });
+    expect(reflow).toEqual({
+      viewport: { width: 320, height: 256 }, clientWidth: 320, scrollWidth: 600, vertical: false, clipped: false,
+      offenders: [
+        { selector: '#box', tag: 'div', widthPx: 600, pastPx: 280, text: false, exempt: false },
+        { selector: long.slice(0, 1000), tag: '', widthPx: 0, pastPx: 0, text: false, exempt: true },
+      ],
+    });
+    expect(cleanReflow({ offenders: Array(300).fill(offender) }).offenders).toHaveLength(200);
+    expect(cleanReflow({ clientWidth: '320', offenders: 'x' })).toMatchObject({ clientWidth: 0, scrollWidth: 0, offenders: [] });
+
+    const box = { selector: '#total', tag: 'p', text: 'Total due', cut: 24.6, shortened: false, cutBefore: true };
+    expect(cleanTextSpacing({ clipped: [box, 7, { text: long, cut: Infinity, shortened: 'yes' }] })).toEqual({
+      clipped: [
+        { selector: '#total', tag: 'p', text: 'Total due', cutPx: 25, shortened: false, cutBefore: true },
+        { selector: '', tag: '', text: long.slice(0, 60), cutPx: 0, shortened: false, cutBefore: false },
+      ],
+    });
+    expect(cleanTextSpacing({ clipped: Array(300).fill(box) }).clipped).toHaveLength(200);
+    expect(cleanTextSpacing({})).toEqual({ clipped: [] });
+    for (const clean of [cleanReflow, cleanTextSpacing]) expect(() => clean(null)).toThrow(/no data/);
+  });
+
   it('cleanEntries validates numbers and caps the list', () => {
     const out = cleanEntries([
       ev(1, 'click', 10.5, 40, 12, 30, '#a'),
@@ -294,6 +328,18 @@ describe('fact sanitizers', () => {
     ]);
     expect(cleanEntries(Array.from({ length: 10 }, (_, i) => ev(i + 1, 'click', i, 20)), 4)).toHaveLength(4);
     expect(cleanEntries('nope')).toEqual([]);
+  });
+
+  it('keep the data-atelier-ignore values of an element, and leave them out when there are none', () => {
+    const long = 'x'.repeat(5000);
+    const raw = { ignore: ['tap-target-under-minimum', '', 7, null, long] };
+    const sweep = cleanSweep({ interactive: [raw], repeatedGroups: [raw], viewTransitionNames: [raw] });
+    for (const fact of [
+      sweep.interactive[0], sweep.repeatedGroups[0], sweep.viewTransitionNames[0], cleanReflow({ offenders: [raw] }).offenders[0],
+      cleanTextSpacing({ clipped: [raw] }).clipped[0], cleanEntries([{ ...ev(1, 'click', 10, 40), ...raw }])[0],
+    ]) expect(fact.ignore).toEqual(['tap-target-under-minimum', '', long.slice(0, 1000)]);
+    expect(cleanReflow({ offenders: [{ ignore: Array(50).fill('') }] }).offenders[0].ignore).toHaveLength(20);
+    for (const ignore of [[], [7], 'all', null, undefined]) expect(cleanReflow({ offenders: [{ ignore }] }).offenders[0]).not.toHaveProperty('ignore');
   });
 
   it('cleanLoaf maps script URLs to display strings and rounds', () => {
@@ -332,7 +378,7 @@ describe('fact sanitizers', () => {
 
 describe('runDynamicPass without a browser', () => {
   it('returns all-null facts from emptyFacts()', () => {
-    expect(emptyFacts()).toEqual({ engine: null, profile: null, navigation: null, rendered: null, sweep: null, interactions: null, dialogs: null, bfcache: null, errors: [] });
+    expect(emptyFacts()).toEqual({ engine: null, profile: null, navigation: null, rendered: null, sweep: null, interactions: null, dialogs: null, bfcache: null, reflow: null, textSpacing: null, errors: [] });
   });
 
   it('rejects inputs it cannot load', async () => {
@@ -460,11 +506,108 @@ describe('runDynamicPass without a browser', () => {
   });
 });
 
+describe('freshLoad without a browser', () => {
+  const url = 'http://127.0.0.1:9/app#/home';
+  /** A page on url. Its loads end as the lists say: with an HTTP status or an error, and with what becomes of the blank page before them. */
+  const fakePage = (outcomes, blanks = []) => {
+    const log = [];
+    let at = url;
+    let blank;
+    return {
+      log,
+      url: () => at,
+      goto: async (to) => {
+        log.push(to);
+        if (to === 'about:blank') {
+          blank = blanks.shift() ?? 'comes';
+          if (blank === 'comes') at = to;
+          if (blank === 'comes' || blank === 'goes again') return null;
+          throw new Error(`page.goto: Navigation to "${to}" is interrupted by another navigation to "${url}"`);
+        }
+        at = to;
+        const outcome = outcomes.shift();
+        if (typeof outcome === 'string') throw new Error(outcome);
+        return { status: () => outcome };
+      },
+      waitForURL: async (to) => {
+        if (to !== 'about:blank') return;
+        if (blank !== 'comes late') throw new Error('page.waitForURL: Timeout 500ms exceeded.');
+        at = to;
+      },
+      evaluate: async () => {},
+    };
+  };
+  const once = ['about:blank', url];
+
+  it('leaves the document before it first, however often it takes, up to three times', async () => {
+    for (const [tries, ...blanks] of [[1, 'comes'], [1, 'comes late'], [3, 'stays away', 'goes again', 'comes'], [3, 'stays away', 'stays away', 'stays away', 'comes']]) {
+      const page = fakePage([200], blanks);
+      await freshLoad(page, url);
+      expect(page.log, blanks.join()).toEqual([...Array(tries).fill('about:blank'), url]);
+    }
+  });
+
+  it('loads once more when the page itself went somewhere meanwhile, and after no other failure', async () => {
+    for (const error of [
+      `page.goto: net::ERR_ABORTED at ${url}`,
+      `page.goto: Navigation to "${url}" is interrupted by another navigation to "${url}"`,
+      'page.evaluate: Execution context was destroyed, most likely because of a navigation',
+    ]) {
+      const page = fakePage([error, 200]);
+      await freshLoad(page, url);
+      expect(page.log, error).toEqual([...once, ...once]);
+      const always = fakePage([error, error, 200]);
+      await expect(freshLoad(always, url)).rejects.toThrow(error);
+      expect(always.log, error).toEqual([...once, ...once]);
+    }
+    for (const [outcome, message] of [
+      [503, 'the page answered Chromium with HTTP 503'], [`page.goto: net::ERR_CONNECTION_REFUSED at ${url}`, 'REFUSED'], ['page.goto: Timeout 30000ms exceeded.', 'Timeout'],
+    ]) {
+      const page = fakePage([outcome, 200]);
+      await expect(freshLoad(page, url)).rejects.toThrow(message);
+      expect(page.log, message).toEqual(once);
+    }
+  });
+});
+
+describe('reflow probe without a browser', () => {
+  /** A page whose overflow reads come from the list; the read after them is the measurement. */
+  const fakePage = (overflows, measured) => {
+    const log = { sizes: [], waits: [] };
+    return {
+      log,
+      viewportSize: () => ({ width: 412, height: 839 }),
+      setViewportSize: async ({ width, height }) => { log.sizes.push([width, height]); },
+      waitForTimeout: async (ms) => { log.waits.push(ms); },
+      evaluate: async () => (overflows.length > 0 ? overflows.shift() : measured()),
+    };
+  };
+  const sizes = [[320, 256], [412, 839]];
+
+  it('measures once the page fits and has stopped changing', async () => {
+    const page = fakePage([92, 0, 0], () => ({ clientWidth: 320, scrollWidth: 320 }));
+    expect(await probeReflow(page)).toMatchObject({ clientWidth: 320, scrollWidth: 320 });
+    expect(page.log).toEqual({ sizes, waits: [100, 100] });
+  });
+
+  it('gives a page that is too wide one second, as its scripts may answer the resize late', async () => {
+    const page = fakePage(Array(11).fill(280), () => ({ clientWidth: 320, scrollWidth: 600 }));
+    expect(await probeReflow(page)).toMatchObject({ clientWidth: 320, scrollWidth: 600 });
+    expect(page.log).toEqual({ sizes, waits: Array(10).fill(100) });
+  });
+
+  it('puts the viewport back when the measurement fails', async () => {
+    const page = fakePage([0, 0], () => { throw new Error('the page went away'); });
+    await expect(probeReflow(page)).rejects.toThrow('the page went away');
+    expect(page.log.sizes).toEqual(sizes);
+  });
+});
+
 describe('browser init scripts', () => {
   const files = readdirSync(join(DYNAMIC_DIR, 'browser')).filter((f) => f.endsWith('.js'));
 
   it('never register unload, beforeunload or pagehide handlers (they would skew the bfcache probe)', () => {
-    expect(files.sort()).toEqual(['observers.js', 'sweep.js']);
+    expect(files.sort()).toEqual(['layout.js', 'observers.js', 'sweep.js']);
     for (const f of files) {
       const src = readFileSync(join(DYNAMIC_DIR, 'browser', f), 'utf8');
       expect(src, f).not.toMatch(/addEventListener\(\s*['"`](unload|beforeunload|pagehide)/);
@@ -520,9 +663,11 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
   });
 
   it('finds repeated groups and duplicated view-transition names', () => {
-    expect(facts.sweep.repeatedGroups).toEqual([{ parentSelector: '#feed', signature: 'li.item', count: 40, belowFoldCount: expect.any(Number), contentVisibility: false }]);
+    expect(facts.sweep.repeatedGroups).toEqual([{
+      parentSelector: '#feed', signature: 'li.item', count: 40, belowFoldCount: expect.any(Number), contentVisibility: false, ignore: ['missing-content-visibility'],
+    }]);
     expect(facts.sweep.repeatedGroups[0].belowFoldCount).toBeGreaterThanOrEqual(20);
-    expect(facts.sweep.viewTransitionNames).toEqual([{ name: 'hero', selectors: ['body > div.card:nth-of-type(1)', 'body > div.card:nth-of-type(2)'] }]);
+    expect(facts.sweep.viewTransitionNames).toEqual([{ name: 'hero', selectors: ['body > div.card:nth-of-type(1)', 'body > div.card:nth-of-type(2)'], ignore: ['vta-duplicate-names'] }]);
   });
 
   it('builds selectors that core resolves to the same element (cssPath parity)', () => {
@@ -563,7 +708,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
 
   it('opens each dialog by keyboard and records where focus lands on close', () => {
     expect(facts.dialogs).toEqual([
-      { trigger: '#open-custom', opened: true, closed: true, closeMethod: 'escape', activeAfterClose: 'body', restoredToTrigger: false },
+      { trigger: '#open-custom', opened: true, closed: true, closeMethod: 'escape', activeAfterClose: 'body', restoredToTrigger: false, ignore: ['focus-lost-after-close'] },
       { trigger: '#open-native', opened: true, closed: true, closeMethod: 'escape', activeAfterClose: '#open-native', restoredToTrigger: true },
     ]);
   });
@@ -849,7 +994,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
     limits: { settleMs: 100, maxTabs: 1, maxDialogTriggers: 1, ...limits },
   });
 
-  const PROBES = ['navigation', 'rendered', 'sweep', 'interactions', 'dialogs', 'bfcache'];
+  const PROBES = ['navigation', 'rendered', 'sweep', 'interactions', 'dialogs', 'bfcache', 'reflow', 'textSpacing'];
   const refusedFor = (other) => `navigation to ${other} was refused: the dynamic pass only loads the audited origin; audit that URL directly if that was intended`;
 
   it('refuses a redirect to another origin instead of auditing that page', async () => {
@@ -915,6 +1060,74 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       const byProbe = Object.fromEntries(out.errors.map((e) => [e.probe, e.message]));
       expect(byProbe.dialogs).toContain('HTTP 503');
       expect(byProbe.bfcache).toContain('HTTP 503');
+      expect(byProbe.reflow).toContain('HTTP 503');
+    });
+  }, 120_000);
+
+  it('keeps the dialog and bfcache facts when only the load for the layout probes fails', async () => {
+    let documents = 0;
+    await withServer((req, res) => {
+      if (req.url !== '/') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      documents += 1;
+      // The first three loads are for the sweep, the dialogs and the bfcache.
+      res.writeHead(documents > 3 ? 503 : 200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><meta name="viewport" content="width=device-width"><p>audited</p><button id="ok" type="button">OK</button>');
+    }, async (base) => {
+      const out = await runDynamicPass(httpInput(base));
+      expect(out.dialogs).toEqual([]);
+      expect(out.bfcache).toEqual({ supported: true, restored: true, reasons: [] });
+      expect(out.reflow).toBeNull();
+      expect(out.textSpacing).toBeNull();
+      const message = 'the page answered Chromium with HTTP 503, so it was not probed';
+      expect(out.errors).toEqual([{ probe: 'text-spacing', message }, { probe: 'reflow', message }]);
+      expect(documents).toBe(4);
+    });
+  }, 120_000);
+
+  it('runs the later probes after a load that ended on an error page of Chromium', async () => {
+    let documents = 0;
+    await withServer((req, res) => {
+      if (req.url !== '/') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      documents += 1;
+      // The second load is the one for the dialogs. An error without a body makes Chromium show a page of its own.
+      const failed = documents === 2;
+      res.writeHead(failed ? 502 : 200, { 'content-type': 'text/html' });
+      res.end(failed ? '' : '<!doctype html><meta name="viewport" content="width=device-width"><title>t</title><p>audited</p>');
+    }, async (base) => {
+      const out = await runDynamicPass(httpInput(base));
+      expect(out.errors).toEqual([{ probe: 'dialogs', message: expect.stringContaining('net::ERR_HTTP_RESPONSE_CODE_FAILURE') }]);
+      expect(out.dialogs).toBeNull();
+      expect(out.bfcache).toEqual({ supported: true, restored: true, reasons: [] });
+      expect(out.textSpacing).toEqual({ clipped: [] });
+      expect(out.reflow).toMatchObject({ clientWidth: 320, scrollWidth: 320 });
+      expect(documents).toBe(4);
+    });
+  }, 120_000);
+
+  it('measures the layout with the content scripts add after the load event, and the text spacing before it resizes the page', async () => {
+    await withServer((req, res) => {
+      const late = req.url === '/content';
+      // Later than a page with nothing on it would have been measured.
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(late ? '<div id="box" style="width: 600px"><p id="cut" style="font: 16px/20px monospace; height: 20px; width: 96px; overflow: hidden">Total due</p></div>'
+          : '<!doctype html><meta name="viewport" content="width=device-width"><title>t</title><main></main>'
+            + '<script>fetch("/content").then((r) => r.text()).then((html) => { document.querySelector("main").innerHTML = html; });'
+            + 'addEventListener("resize", () => { document.getElementById("cut").style.height = "auto"; });</script>');
+      }, late ? 400 : 0);
+    }, async (base) => {
+      const out = await runDynamicPass(httpInput(base));
+      expect(out.errors).toEqual([]);
+      expect(out.reflow.offenders.map((o) => o.selector)).toEqual(['#box']);
+      expect(out.textSpacing.clipped.map((b) => b.selector)).toEqual(['#cut']);
     });
   }, 120_000);
 
@@ -979,9 +1192,11 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       // The reloads of the later probes were redirected, so those probes did not run.
       expect(out.dialogs).toBeNull();
       expect(out.bfcache).toBeNull();
-      expect(out.errors.map((e) => e.probe)).toEqual(['interactions', 'dialogs', 'bfcache', 'navigate']);
+      expect(out.reflow).toBeNull();
+      expect(out.textSpacing).toBeNull();
+      expect(out.errors.map((e) => e.probe)).toEqual(['interactions', 'dialogs', 'bfcache', 'text-spacing', 'reflow', 'navigate']);
       expect(out.errors[0].message).toMatch(/^navigated-away: tapping #go left the page/);
-      expect(out.errors[3].message).toBe(refusedFor(other));
+      expect(out.errors[5].message).toBe(refusedFor(other));
       expect(JSON.stringify(out)).not.toContain('INTERNAL-TOKEN');
     }));
   }, 120_000);
@@ -1019,6 +1234,329 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(out.sweep).toBeNull();
     } finally {
       cleanup();
+    }
+  }, 120_000);
+});
+
+describe.skipIf(!chromiumAvailable)('layout probes in Chromium', () => {
+  const REFLOW = 'reflow-horizontal-scroll-at-320';
+  const SPACING = 'text-spacing-clips-content';
+  const VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  // Monospace fonts are 0.55 to 0.6 em a character everywhere, so the widths below hold whatever font a machine has.
+  const MONO = 'font: 16px/20px "Courier New", monospace';
+  let doc = { html: '', css: '', headers: {} };
+  let server;
+  let browser;
+  let page;
+
+  beforeAll(async () => {
+    server = http.createServer((req, res) => {
+      const css = req.url === '/site.css';
+      res.writeHead(css || req.url === '/' ? 200 : 404, css ? { 'content-type': 'text/css' } : { 'content-type': 'text/html; charset=utf-8', ...doc.headers });
+      res.end(css ? doc.css : doc.html);
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    browser = await launchUxChromium(LAUNCH_OPTIONS);
+    page = await browser.newPage({ ...pluginRequire('playwright').devices['Pixel 7'] });
+    for (const f of ['observers.js', 'sweep.js', 'layout.js']) await page.addInitScript({ path: join(DYNAMIC_DIR, 'browser', f) });
+  }, 120_000);
+
+  afterAll(async () => {
+    await browser?.close();
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  });
+
+  /** Serve a page and load it as the dynamic pass does. */
+  async function open(body, css = '', { head = VIEWPORT, html = '<html lang="en">', headers = {} } = {}) {
+    doc = { css, headers, html: `<!doctype html>${html}<head><title>t</title>${head}<link rel="stylesheet" href="/site.css"></head><body>${body}</body></html>` };
+    await freshLoad(page, `http://127.0.0.1:${server.address().port}/`);
+  }
+  const reflowOf = async (...args) => {
+    await open(...args);
+    return probeReflow(page);
+  };
+  const spacingOf = async (...args) => {
+    await open(...args);
+    return probeTextSpacing(page);
+  };
+  /** What a rule makes of the page served last, with the given facts. */
+  const judge = async (id, facts) => runRule(
+    RULES.find((r) => r.id === `atelier/runtime-ux/${id}`),
+    await contextFor({ 'index.html': doc.html, 'site.css': doc.css }, { dynamic: { ...emptyFacts(), ...facts } }),
+  );
+  const selectors = (list) => list.map((x) => x.selector);
+  /** What a whole audit says about one rule. */
+  const outcome = (res, id) => {
+    const full = `atelier/runtime-ux/${id}`;
+    const { status, suppressed } = res.raw.rules.find((r) => r.id === full);
+    return { status, suppressed, nodes: selectors(res.raw.violations.find((v) => v.ruleId === full)?.nodes ?? []) };
+  };
+
+  const TABLE = `<table><tr>${'<td>Column</td>'.repeat(12)}</tr></table>`;
+  const IMAGE = '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" width="600" height="40" alt="Map">';
+
+  it('names a box with a fixed width once, by its own selector', async () => {
+    const facts = await reflowOf(
+      '<div id="box"><p>Fixed width.</p><div class="inner">As wide as the box.</div></div><p>Text</p>',
+      'body { margin: 0 } #box, .inner { width: 600px }',
+    );
+    expect(facts).toEqual({
+      viewport: { width: 320, height: 256 }, clientWidth: 320, scrollWidth: 600, vertical: false, clipped: false,
+      offenders: [{ selector: '#box', tag: 'div', widthPx: 600, pastPx: 280, text: false, exempt: false }],
+    });
+    const r = await judge(REFLOW, { reflow: facts });
+    expect(r).toMatchObject({ status: 'failed', incomplete: [] });
+    expect(selectors(r.nodes)).toEqual(['#box']);
+    // A minimum width on the page itself is one finding too, not one for each block in it.
+    expect(selectors((await reflowOf('<h1>Title</h1><p>Text</p>', 'body { min-width: 600px }')).offenders)).toEqual(['body']);
+    // Every box is listed: some of them can be ignored in the markup, which only the report knows.
+    expect((await reflowOf('<p class="wide">Text</p>'.repeat(8), '.wide { width: 600px }')).offenders).toHaveLength(8);
+  }, 60_000);
+
+  it('waits for a script that lays the page out again a while after the resize', async () => {
+    const facts = await reflowOf(
+      '<div id="box">Sized by a script</div><script>const fit = () => { document.getElementById("box").style.width = `${document.documentElement.clientWidth}px`; };'
+      + 'fit(); addEventListener("resize", () => setTimeout(fit, 200));</script>',
+      'body { margin: 0 }',
+    );
+    expect(facts).toMatchObject({ clientWidth: 320, scrollWidth: 320, offenders: [] });
+  }, 60_000);
+
+  it('passes a wide table in a box that scrolls and asks for review of bare two-dimensional content', async () => {
+    const css = 'body { margin: 0 } .scroll { overflow-x: auto } .row { display: flex } .grid { display: grid }';
+    const fits = await reflowOf(`<div class="scroll">${TABLE}</div><div class="scroll">${IMAGE}</div>`, css);
+    expect(fits).toMatchObject({ clientWidth: 320, scrollWidth: 320, offenders: [] });
+    expect((await judge(REFLOW, { reflow: fits })).status).toBe('passed');
+
+    for (const [body, selector] of [
+      [TABLE, 'body > table'],
+      [IMAGE, 'body > img'],
+      ['<iframe width="600" height="40" title="Map" srcdoc="<p>Map</p>"></iframe>', 'body > iframe'],
+      // Boxes that are only as wide as what they hold.
+      [`<a href="/map">${IMAGE}</a>`, 'body > a'],
+      [`<div class="row"><figure>${IMAGE}</figure></div>`, 'body > div.row > figure'],
+    ]) {
+      const facts = await reflowOf(body, css);
+      expect(facts.offenders.map((o) => [o.selector, o.exempt]), selector).toEqual([[selector, true]]);
+      expect(await judge(REFLOW, { reflow: facts }), selector).toMatchObject({ status: 'incomplete', nodes: [] });
+    }
+
+    // Here the table makes the paragraph next to it as wide, and that has to be scrolled to read.
+    const stretched = await reflowOf(`<div class="grid"><section><p>${'Plain text. '.repeat(40)}</p>${TABLE}</section></div>`, css);
+    expect(stretched.offenders.map((o) => [o.selector, o.exempt])).toEqual([['body > div.grid > section', false]]);
+  }, 60_000);
+
+  it('does not excuse a bar for an icon that fits the screen, nor a form for the picture above it', async () => {
+    const icon = '<svg width="24" height="24"><rect width="24" height="24"/></svg>';
+    const css = 'body { margin: 0 } .bar, .form { width: 600px } .bar { display: flex; justify-content: space-between } .form input { width: 100% }';
+    for (const [body, selector] of [
+      [`<header class="bar"><a href="#home">Shop</a><a href="#menu" aria-label="Menu">${icon}</a></header>`, 'body > header.bar'],
+      [`<main class="form">${IMAGE}<p><label>Name <input></label></p></main>`, 'body > main.form'],
+    ]) {
+      const facts = await reflowOf(body, css);
+      expect(facts.offenders.map((o) => [o.selector, o.exempt]), selector).toEqual([[selector, false]]);
+      expect((await judge(REFLOW, { reflow: facts })).status, selector).toBe('failed');
+    }
+  }, 60_000);
+
+  it('asks for review when html or body hides the overflow, or when nothing visible explains it', async () => {
+    const box = '<div id="box">Fixed width.</div>';
+    for (const css of ['body { overflow-x: hidden }', 'html { overflow-x: clip }', 'html, body { overflow-x: hidden }']) {
+      const facts = await reflowOf(box, `${css} body { margin: 0 } #box { width: 600px }`);
+      expect(facts, css).toMatchObject({ clientWidth: 320, scrollWidth: 600, clipped: true, offenders: [{ selector: '#box', exempt: false }] });
+      expect(await judge(REFLOW, { reflow: facts }), css).toMatchObject({ status: 'incomplete', nodes: [] });
+    }
+    const unseen = await reflowOf(box, 'body { margin: 0 } #box { width: 600px; visibility: hidden }');
+    expect(unseen).toMatchObject({ scrollWidth: 600, clipped: false, offenders: [] });
+    expect(selectors((await judge(REFLOW, { reflow: unseen })).incomplete)).toEqual(['document']);
+
+    // Both at once: the page does not scroll, and hides nothing that could be seen.
+    const drawer = await reflowOf(box, 'body { margin: 0; overflow-x: hidden } #box { width: 600px; visibility: hidden }');
+    expect(drawer).toMatchObject({ scrollWidth: 600, clipped: true, offenders: [] });
+    expect(await judge(REFLOW, { reflow: drawer })).toMatchObject({ status: 'passed', incomplete: [] });
+  }, 60_000);
+
+  it('leaves a page without a viewport meta to viewport-meta-missing', async () => {
+    const facts = await reflowOf('<div id="box">Fixed width.</div>', '#box { width: 1200px }', { head: '' });
+    expect(facts.clientWidth).toBe(980);
+    expect(await judge(REFLOW, { reflow: facts })).toMatchObject({ status: 'notApplicable', reason: expect.stringContaining('980 px wide') });
+    expect((await judge('viewport-meta-missing', { reflow: facts })).status).toBe('failed');
+  }, 60_000);
+
+  it('judges a page that its own viewport meta lays out wider than the screen', async () => {
+    const facts = await reflowOf('<div id="box">Fixed width.</div>', 'body { margin: 0 } #box { width: 600px }', {
+      head: '<meta name="viewport" content="width=device-width, initial-scale=0.9">',
+    });
+    expect(facts.scrollWidth).toBe(600);
+    expect(facts.clientWidth).toBeGreaterThan(340);
+    expect((await judge('viewport-meta-missing', { reflow: facts })).status).toBe('passed');
+    expect(selectors((await judge(REFLOW, { reflow: facts })).nodes)).toEqual(['#box']);
+  }, 60_000);
+
+  it('names the element whose text runs out of a box that itself ends in time', async () => {
+    const facts = await reflowOf(
+      `<h1>${'Donaudampfschiff'.repeat(4)}</h1><pre>${'x'.repeat(60)}</pre><p><b class="boxless">${'z'.repeat(58)}</b></p><p class="cut">${'y'.repeat(90)}</p>`,
+      `body { margin: 0; ${MONO} } h1, pre { margin: 0; font: inherit } .boxless { display: contents } .cut { overflow: hidden }`,
+    );
+    expect(facts.offenders.map((o) => [o.selector, o.text, o.exempt])).toEqual([
+      ['body > h1', true, false], ['body > pre', true, false], ['body > p:nth-of-type(1)', true, false],
+    ]);
+    for (const { pastPx, selector } of facts.offenders) expect(pastPx, selector).toBeGreaterThan(200);
+  }, 60_000);
+
+  it('skips what is fixed to the screen, cut off by its container or in a slider built with a shadow root', async () => {
+    const facts = await reflowOf(
+      '<div class="bar">Fixed to the screen</div>'
+      + '<div class="moved"><div class="bar" id="moved">Fixed inside a transform</div></div>'
+      + '<div class="frame"><div class="badge">Cut off by its container</div></div>'
+      + '<div class="plain"><div class="badge" id="out">The box around it is not its container</div></div>'
+      + '<x-slider><div class="slide">One</div><div class="slide">Two</div></x-slider>'
+      + '<script>const s = document.querySelector("x-slider").attachShadow({ mode: "open" });'
+      + 's.innerHTML = "<div style=\'display: flex; overflow: hidden\'><slot></slot></div>";</script>',
+      'body { margin: 0 } .bar { position: fixed; left: 0; width: 900px } .moved { transform: translateX(0); height: 40px } .moved .bar { width: 700px }'
+      + '.frame, .plain { overflow: hidden; height: 40px } .frame { position: relative } .badge { position: absolute; left: 250px; width: 200px }'
+      + '.slide { flex: 0 0 800px }',
+    );
+    expect(facts.scrollWidth).toBe(700);
+    expect(facts.offenders.map((o) => [o.selector, o.pastPx])).toEqual([['#moved', 380], ['#out', 130]]);
+  }, 60_000);
+
+  it('skips what CSS containment holds in and what lies above the top of the page', async () => {
+    const wide = '<p class="wide">Wider than the box around it</p>';
+    const facts = await reflowOf(
+      `<div class="layout">${wide}</div><div class="paint">${wide}</div><div class="lazy">${wide}</div><div class="above">${wide}</div><div id="box">Too wide</div>`,
+      'body { margin: 0 } .wide { width: 900px } .layout { contain: layout } .paint { contain: paint } .lazy { content-visibility: auto }'
+      + '.above { position: absolute; top: -200px; height: 100px } #box { width: 340px }',
+    );
+    expect(facts.scrollWidth).toBe(340);
+    expect(facts.offenders.map((o) => [o.selector, o.pastPx])).toEqual([['#box', 20]]);
+  }, 60_000);
+
+  it('measures towards the left in a right-to-left page and does not judge vertical text', async () => {
+    const rtl = await reflowOf('<div id="box">Fixed width.</div>', 'body { margin: 0 } #box { width: 600px }', { html: '<html lang="ar" dir="rtl">' });
+    expect(rtl).toMatchObject({ scrollWidth: 600, offenders: [{ selector: '#box', pastPx: 280 }] });
+    const vertical = await reflowOf(`<p>${'Text '.repeat(400)}</p>`, 'html { writing-mode: vertical-rl }');
+    expect(vertical).toMatchObject({ clientWidth: 320, vertical: true, offenders: [] });
+    expect(vertical.scrollWidth).toBeGreaterThan(400);
+    expect((await judge(REFLOW, { reflow: vertical })).status).toBe('notApplicable');
+  }, 60_000);
+
+  // "Total due" is 86 px wide and fits; with the text spacing it is 106 px and wraps.
+  const LABEL = `body { margin: 0; ${MONO} } .label { margin: 0 0 8px; width: 96px; height: 20px; overflow: hidden }`;
+
+  it('flags a label that is cut off only once the text spacing applies, and none of its near misses', async () => {
+    const facts = await spacingOf(
+      '<p class="label" id="cut">Total due</p><p class="label eased" id="eased">Total due</p>'
+      + '<p class="label grows">Total due</p><p class="label scrolls">Total due</p><p class="label">Total due on the first of May</p>'
+      + '<p>Total <span class="unseen">amount in euros</span> due</p>'
+      + '<p class="label dots" id="dots">Total due</p><p class="label clamp" id="clamp">Total due</p>',
+      `${LABEL} .eased { transition: all 5s } .grows { height: auto; min-height: 20px } .scrolls { overflow: auto }
+      .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+      .dots { white-space: nowrap; text-overflow: ellipsis }
+      .clamp { height: auto; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1 }`,
+    );
+    const box = (selector, shortened) => ({ selector, tag: 'p', text: 'Total due', cutPx: expect.any(Number), shortened, cutBefore: false });
+    expect(facts.clipped).toEqual([box('#cut', false), box('#eased', false), box('#dots', true), box('#clamp', true)]);
+    for (const { selector, cutPx } of facts.clipped) expect(cutPx, selector).toBeGreaterThan(2);
+    const r = await judge(SPACING, { textSpacing: facts });
+    expect(selectors(r.nodes)).toEqual(['#cut', '#eased']);
+    expect(selectors(r.incomplete)).toEqual(['#dots', '#clamp']);
+  }, 60_000);
+
+  it('applies each of the four values', async () => {
+    // Each box has room for its text with three of them.
+    const facts = await spacingOf(
+      `<div id="lines">Line one<br>Line two</div><div id="letters">Donaudampfschiff</div><div id="words">${'a '.repeat(15).trim()}</div><div id="paragraphs"><p>One</p><p>Two</p></div>`,
+      `body { margin: 0; ${MONO} } div { overflow: hidden } div + div { line-height: 24px } p { margin: 0 0 8px }
+      #lines { width: 380px; height: 40px } #letters { width: 162px } #words { letter-spacing: 0.12em; width: 340px; height: 24px } #paragraphs { height: 56px }`,
+    );
+    expect(facts.clipped.map((b) => [b.selector, b.shortened, b.cutBefore])).toEqual(['#lines', '#letters', '#words', '#paragraphs'].map((id) => [id, false, false]));
+  }, 60_000);
+
+  it('looks at the box that does the cutting', async () => {
+    const facts = await spacingOf(
+      // The box that clips is not the container of the text in it.
+      '<div class="label"><span class="out">Total due</span></div>'
+      // The inner box grows with its text; the outer one does not.
+      + '<div class="label" id="outer"><div class="inner"><p>Total due</p></div></div>'
+      // The span around the text has no box of its own.
+      + '<div class="label" id="boxless"><span class="contents">Total due</span></div>'
+      // A strip that cuts its other items off without the spacing too, as a slider does.
+      + '<div class="label strip" id="strip"><span>Total due</span> <span>Next item</span></div>',
+      `${LABEL} p { margin: 0 } .out { position: absolute; width: 96px } .inner { overflow: hidden } .contents { display: contents } .strip { white-space: nowrap }`,
+    );
+    expect(facts.clipped.map((b) => [b.selector, b.text, b.shortened, b.cutBefore])).toEqual([
+      ['#outer', 'Total due', false, false], ['#boxless', 'Total due', false, false], ['#strip', 'Total due', false, true],
+    ]);
+  }, 60_000);
+
+  it('counts text pushed off a screen whose overflow is hidden', async () => {
+    const row = `<p class="row">${'Menu '.repeat(8).trim()}</p>`;
+    const css = `body { margin: 0; ${MONO} } .row { white-space: nowrap }`;
+    expect(await spacingOf(row, css)).toEqual({ clipped: [] });
+    expect((await spacingOf(row, `${css} body { overflow-x: hidden }`)).clipped).toMatchObject([{ selector: 'body', shortened: false, cutBefore: false }]);
+  }, 60_000);
+
+  it('works under a CSP without inline styles, and leaves the viewport and the adopted sheets as they were', async () => {
+    await open('<p class="label" id="cut">Total due</p>', LABEL, { headers: { 'content-security-policy': "style-src 'self'" } });
+    await page.evaluate(() => {
+      window.own = new CSSStyleSheet();
+      window.own.replaceSync('p { color: teal }');
+      document.adoptedStyleSheets = [window.own];
+    });
+    const state = () => page.evaluate(() => {
+      const { color, letterSpacing, lineHeight } = getComputedStyle(document.getElementById('cut'));
+      return { width: innerWidth, height: innerHeight, sheets: document.adoptedStyleSheets.length, own: document.adoptedStyleSheets[0] === window.own, color, letterSpacing, lineHeight };
+    });
+    const before = await state();
+    expect(before).toEqual({ width: 412, height: 839, sheets: 1, own: true, color: 'rgb(0, 128, 128)', letterSpacing: 'normal', lineHeight: '20px' });
+    expect(selectors((await probeTextSpacing(page)).clipped)).toEqual(['#cut']);
+    expect((await probeReflow(page)).scrollWidth).toBe(320);
+    expect(page.viewportSize()).toEqual({ width: 412, height: 839 });
+    expect(await state()).toEqual(before);
+  }, 60_000);
+
+  it('reads data-atelier-ignore when it finds the element, whatever the page has made of its classes by then', async () => {
+    const mark = `<main data-atelier-ignore="${REFLOW}"><p class="label" data-atelier-ignore>Total due</p></main>`;
+    const rename = '<script>const p = document.querySelector("p"); addEventListener("resize", () => { p.className = "narrow label"; });</script>';
+    const marks = { ignore: ['', REFLOW] };
+    expect((await spacingOf(mark, LABEL)).clipped).toMatchObject([{ selector: 'body > main > p.label', ...marks }]);
+    expect((await reflowOf(`${mark}${rename}`, `${LABEL} p.label { width: 600px }`)).offenders).toMatchObject([{ selector: 'body > main > p.narrow.label', ...marks }]);
+
+    // The target of an event too, and out of a shadow tree.
+    await open(`<div id="host" data-atelier-ignore="inp-estimate-over-budget"></div><script>
+      document.getElementById("host").attachShadow({ mode: "open" }).innerHTML = "<p data-atelier-ignore='loaf-long-script'><button>Go</button></p>";
+      document.getElementById("host").shadowRoot.querySelector("button").onclick = () => { const end = performance.now() + 60; while (performance.now() < end); };</script>`);
+    await page.getByRole('button').click();
+    await page.waitForFunction(() => window.__atelierUx.events.some((e) => e.name === 'click'));
+    expect(await page.evaluate(() => window.__atelierIgnores(document.getElementById('host').shadowRoot.querySelector('button')))).toEqual(['loaf-long-script', 'inp-estimate-over-budget']);
+    const click = cleanEntries(await page.evaluate(() => window.__atelierUx.events)).find((e) => e.name === 'click');
+    expect(click).toMatchObject({ target: '#host', ignore: ['inp-estimate-over-budget'] });
+  }, 60_000);
+
+  it('reaches the report through the whole audit, except where data-atelier-ignore says not to', async () => {
+    const audit = (url) => auditRuntimeUx({
+      url, dynamic: true, areas: ['mobile'], write: false, brand: null, timestamp: FIXED_TS,
+      dynamicLimits: { settleMs: 100, maxTabs: 1, maxTaps: 1, maxDialogTriggers: 1 },
+    });
+    const res = await audit(join(DYNAMIC_FIXTURES, 'layout', 'index.html'));
+    expect(res.raw.errors).toEqual([]);
+    const result = (id) => {
+      const full = `atelier/runtime-ux/${id}`;
+      const { status, suppressed } = res.raw.rules.find((r) => r.id === full);
+      return { status, suppressed, nodes: selectors(res.raw.violations.find((v) => v.ruleId === full)?.nodes ?? []) };
+    };
+    expect(result(REFLOW)).toEqual({ status: 'failed', suppressed: 1, nodes: ['#plans'] });
+    expect(result(SPACING)).toEqual({ status: 'failed', suppressed: 1, nodes: ['#total'] });
+    expect(result('tap-target-under-minimum')).toEqual({ status: 'failed', suppressed: 2, nodes: ['#back', '#forward'] });
+    expect(res.pass).toBe(false);
+
+    for (const path of [join(REPO_ROOT, 'plugins', 'atelier', 'examples', 'page.html'), join(FIXTURES_DIR, 'e2e', 'clean', 'index.html')]) {
+      const clean = await audit(path);
+      expect(clean.raw.errors, path).toEqual([]);
+      for (const id of [REFLOW, SPACING]) expect(outcome(clean, id), `${id} on ${path}`).toMatchObject({ status: 'passed', nodes: [] });
+      expect(clean.raw.incomplete, path).toEqual([]);
     }
   }, 120_000);
 });

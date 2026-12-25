@@ -133,6 +133,14 @@ describe('runner', () => {
     expect(js.nodes[0].location).toBe('a.js:1:1');
   });
 
+  it('applies the data-atelier-ignore values that come with a runtime finding, its own and those around it', async () => {
+    const found = [['#a', ['r-dyn']], ['#b', ['']], ['#c', ['r-other', 'r-dyn -- by design']], ['#d', ['r-other']], ['#e', []], ['#f', undefined]];
+    const r = mk('r-dyn', (c) => found.map(([selector, ignore]) => ({ node: c.ref.dynamic({ selector, ignore }) })), { phase: 'dynamic' });
+    const res = runRule(r, await contextFor(site, { dynamic: { errors: [] } }));
+    expect(res.nodes.map((n) => n.selector)).toEqual(['#d', '#e', '#f']);
+    expect(res).toMatchObject({ status: 'failed', suppressed: 3, errors: [] });
+  });
+
   it('isolates a throwing rule and keeps running the others', async () => {
     const ctx = await contextFor(site);
     const run = runRules(ctx, [mk('r-a', () => { throw new Error('nope'); }), mk('r-b', (c) => [{ node: c.ref.page('document', 'ok') }])]);

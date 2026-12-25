@@ -5,7 +5,8 @@
  * runDynamicPass({ page: { kind, url, filePath, root }, toDisplay, budgets,
  * limits, launch, allowOrigins }) resolves to DynamicFacts:
  *   engine, profile, navigation, rendered, sweep, interactions, dialogs,
- *   bfcache (each null when its probe did not run or failed), errors[].
+ *   bfcache, textSpacing, reflow (each null when its probe did not run or
+ *   failed), errors[].
  *
  * Sequence (each step isolated; a failure becomes errors[] and later steps
  * still run; a global dynamicTimeoutMs deadline skips what is left):
@@ -16,6 +17,8 @@
  *   3-5. interactions  4x CPU, settle, Tab presses and taps; Event Timing and LoAF
  *   6. dialogs    open each dialog trigger by keyboard, close it, check where focus went
  *   7. bfcache    about:blank and back; restored or notRestoredReasons
+ *   8. text-spacing  fresh load: what the WCAG text spacing cuts off
+ *   9. reflow     same load, laid out 320 CSS px wide: what makes the page wider than that
  * A launch failure (Chromium or Playwright missing) is thrown, not recorded.
  * For local inputs Chromium runs behind a deny-by-default proxy that forwards
  * only to the loopback server and the allowOrigins origins, with no WebRTC
@@ -32,13 +35,15 @@ import { createPageUrls } from '../lib/url.mjs';
 import { launchUxChromium } from '../lib/browser.mjs';
 import { startServer } from './serve.mjs';
 import {
-  CPU_THROTTLE, DEVICE, LAUNCH_OPTIONS, cleanSweep, doubleRaf, errorMessage, probeBfcache, probeDialogs, runInteractions,
+  CPU_THROTTLE, DEVICE, LAUNCH_OPTIONS, cleanSweep, doubleRaf, errorMessage, freshLoad, probeBfcache, probeDialogs, probeReflow,
+  probeTextSpacing, runInteractions,
 } from './probes.mjs';
 
 export { summarizeInteractions } from './inp.mjs';
 
 const OBSERVERS_JS = fileURLToPath(new URL('./browser/observers.js', import.meta.url));
 const SWEEP_JS = fileURLToPath(new URL('./browser/sweep.js', import.meta.url));
+const LAYOUT_JS = fileURLToPath(new URL('./browser/layout.js', import.meta.url));
 const MAX_RENDERED_CHARS = 10 * 1024 * 1024;
 const CLOSE_WAIT_MS = 15_000;
 const TIMEOUT = Symbol('dynamic-timeout');
@@ -63,6 +68,8 @@ export function emptyFacts() {
     interactions: null,
     dialogs: null,
     bfcache: null,
+    textSpacing: null,
+    reflow: null,
     errors: [],
   };
 }
@@ -432,6 +439,7 @@ export async function runDynamicPass(input = {}) {
       page.setDefaultTimeout(Math.min(limits.navigationTimeoutMs, 10_000));
       await page.addInitScript({ path: OBSERVERS_JS });
       await page.addInitScript({ path: SWEEP_JS });
+      await page.addInitScript({ path: LAYOUT_JS });
       if (!server) refusedOrigins = await pinMainFrame(context, page, targetOrigin);
       return {
         page,
@@ -477,6 +485,9 @@ export async function runDynamicPass(input = {}) {
       onTarget();
     };
 
+    /** Give content that scripts add after the load event time to arrive; some pages never go idle. */
+    const networkIdle = () => page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+
     const nav = await step('navigate', async (errs) => {
       let status = null;
       let headers = null;
@@ -493,7 +504,7 @@ export async function runDynamicPass(input = {}) {
       }
       // An error page is not the page that was asked for: nothing on it is probed.
       if (status !== null && status >= 400) throw new Error(`the page answered Chromium with HTTP ${status}, so it was not probed`);
-      await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+      await networkIdle();
       await doubleRaf(page).catch(() => {});
       onAuditedDocument();
       const finalUrl = display(page.url());
@@ -505,7 +516,7 @@ export async function runDynamicPass(input = {}) {
       // The page can navigate itself after load, and a refused navigation
       // leaves an error page behind. The probes that read or drive the loaded
       // document check where it is first, and what was read only counts when
-      // the page is still there afterwards. The dialog and bfcache probes
+      // the page is still there afterwards. The probes from the dialogs on
       // load the target themselves.
       const rendered = await step('sweep', async () => {
         onTarget();
@@ -535,6 +546,21 @@ export async function runDynamicPass(input = {}) {
         return state;
       });
       if (bfcache) facts.bfcache = bfcache.value;
+      // The layout probes share one load, so when it fails both report it. Text
+      // spacing goes first: it compares two layouts of the page, and scripts
+      // that answer a resize late would change it in between.
+      let loaded = null;
+      const layoutStep = (probe, measure) => step(probe, async () => {
+        await (loaded ??= freshLoad(page, targetUrl).then(networkIdle));
+        onAuditedDocument();
+        const value = await measure(page);
+        onAuditedDocument();
+        return value;
+      });
+      const textSpacing = await layoutStep('text-spacing', probeTextSpacing);
+      if (textSpacing) facts.textSpacing = textSpacing.value;
+      const reflow = await layoutStep('reflow', probeReflow);
+      if (reflow) facts.reflow = reflow.value;
     }
     if (expired) noteTimeout();
     noteBlocked();

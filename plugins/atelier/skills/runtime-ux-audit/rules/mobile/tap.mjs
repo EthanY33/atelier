@@ -75,7 +75,7 @@ export const tapTargetUnderMinimum = {
       const h = round1(item.rect.height);
       const data = { height: h, minTapPx: min, width: w };
       if (overlaps !== null) data.overlaps = String(overlaps);
-      out.push({ node: ctx.ref.dynamic({ selector: String(item.selector), snippet: describe(item) }), message: `${w}x${h} px < ${min}`, data });
+      out.push({ node: ctx.ref.dynamic({ selector: String(item.selector), snippet: describe(item), ignore: item.ignore }), message: `${w}x${h} px < ${min}`, data });
     }
     if (sweep.interactiveTruncated === true) {
       out.push({

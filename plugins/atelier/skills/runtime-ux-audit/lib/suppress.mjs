@@ -1,7 +1,8 @@
 /**
  * Suppression: the ignore option, data-atelier-ignore on the anchor element
- * or an ancestor, a preceding CSS comment "atelier-ignore <id>", and a JS
- * comment "atelier-ignore <id>" on the same or the previous line.
+ * or an ancestor (for a runtime finding as its probe read it there), a
+ * preceding CSS comment "atelier-ignore <id>", and a JS comment
+ * "atelier-ignore <id>" on the same or the previous line.
  *
  * An empty id list ("atelier-ignore" alone, or data-atelier-ignore="")
  * suppresses every rule at that spot.
@@ -103,6 +104,7 @@ export function createSuppressor() {
         if (parsed.all || parsed.ids.has(ruleId)) return true;
       }
     }
+    if (meta.ignore?.some((ids) => hits(parseIgnoreIds(ids), ruleId))) return true;
     // CSS: a comment right before the node or before any enclosing rule/at-rule.
     if (meta.cssNode) {
       for (let n = meta.cssNode; n && n.type !== 'root' && n.type !== 'document'; n = n.parent) {

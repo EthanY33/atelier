@@ -7,7 +7,7 @@ Arguments (may be empty): `$ARGUMENTS`
 
 The target is the first argument: an `http(s)` URL, a `file://` URL, or a local HTML path. If there is none, ask for one. The output directory is the `--out` value, else `ux-report`.
 
-- Add `--dynamic` only if the user passed it. It loads the page in Chromium to estimate INP and check bfcache restore, focus return and tap targets. Without it the audit only reads the HTML, CSS and JS; it never runs page code.
+- Add `--dynamic` only if the user passed it. It loads the page in Chromium to estimate INP and check bfcache restore, focus return, tap targets, reflow at 320px and text spacing. Without it the audit only reads the HTML, CSS and JS; it never runs page code.
 - Pass any other flags the user gave (`--area`, `--ignore`, `--fail-on`, `--baseline`, `--brand`, `--no-brand`, `--root`, `--allow-origin`, `--timeout`, `--max-bytes`, `--timestamp`) through, each value single-quoted as below. Budgets come from `./.atelier/brand.json` when it exists.
 - Add `--update-baseline` only if the user asked for it. It accepts everything the page has now: it writes these findings to the `--baseline` file, by default `.atelier/audit-baseline.json`, and exits 0.
 

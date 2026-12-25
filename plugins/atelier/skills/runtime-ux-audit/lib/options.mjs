@@ -141,7 +141,8 @@ The static pass parses HTML, CSS and JS and never runs page code.
 
 Options:
   --dynamic                 also load the page in Chromium (Pixel 7, 4x CPU) to
-                            estimate INP, probe bfcache, dialogs and tap targets
+                            estimate INP, probe bfcache, dialogs and tap targets,
+                            and check reflow at 320px and text spacing
   --brand <path>            brand.json with motion, surfaces and targets budgets
                             (default: ./.atelier/brand.json when it exists)
   --no-brand                do not load ./.atelier/brand.json

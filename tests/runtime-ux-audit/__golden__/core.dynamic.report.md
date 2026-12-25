@@ -111,7 +111,7 @@ Not read: 1 same-origin script could not be loaded. Problems in such files are n
 
 ## Needs review
 
-These findings rest on something being absent, but some inputs were missing (1 same-origin script could not be loaded). Check them by hand.
+The audit could not confirm these findings; some inputs were missing (1 same-origin script could not be loaded). Check them by hand.
 
 #### atelier/runtime-ux/fake-absence
 - Description: Fake rule for the core tests.

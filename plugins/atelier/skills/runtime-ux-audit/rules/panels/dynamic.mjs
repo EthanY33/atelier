@@ -23,6 +23,7 @@ const focusLostAfterClose = panelsRule('focus-lost-after-close', {
         node: ctx.ref.dynamic({
           selector: String(d.trigger ?? 'document'),
           snippet: `closed via ${d.closeMethod ?? 'unknown'}; focus on ${d.activeAfterClose ?? 'nothing'}`,
+          ignore: d.ignore,
         }),
         message: 'focus did not return to the trigger after the dialog closed',
       }));

@@ -124,6 +124,9 @@ describe('CLI', () => {
       const md = readFileSync(join(dir, 'out', 'ux-report.md'), 'utf8');
       expect(md).toContain('Mode: static + dynamic');
       expect(md).toContain('Dynamic findings reflect Chromium-only APIs.');
+      const { rules } = JSON.parse(readFileSync(join(dir, 'out', 'ux-raw.json'), 'utf8'));
+      const layout = rules.filter((rule) => /reflow-horizontal-scroll-at-320|text-spacing-clips-content/.test(rule.id));
+      expect(layout.map((rule) => rule.status)).toEqual(['passed', 'passed']);
     } finally {
       cleanup();
     }

@@ -190,7 +190,7 @@ jobs:
 | `target` | required | Path to an HTML file (relative to the workspace), `file://` URL, or http(s) URL. For a URL, start your preview server in an earlier step. Also a glob or a list, see [below](#audit-several-pages). |
 | `max-targets` | `25` | The most pages `target` may add up to. With more, the job fails before any audit |
 | `audits` | `a11y,ux` | Which audits to run |
-| `dynamic` | `false` | `true` adds runtime-ux-audit's Chromium pass (INP estimate, bfcache, focus, tap targets) |
+| `dynamic` | `false` | `true` adds runtime-ux-audit's Chromium pass (INP estimate, bfcache, focus, tap targets, reflow, text spacing) |
 | `wcag` | the audit's default, `2.1` | WCAG version for the accessibility audit, Level A and AA: `'2.0'`, `'2.1'` or `'2.2'`. Keep the quotes, because YAML reads a bare `2.0` as `2` |
 | `brand` | none | Path to a brand.json whose `targets`, `motion` and `surfaces` set the budgets |
 | `root` | the HTML file's folder | Folder whose files a local page may load. Set it to the build folder when pages load `../` assets, or the audits skip those files. Ignored for http(s) targets |

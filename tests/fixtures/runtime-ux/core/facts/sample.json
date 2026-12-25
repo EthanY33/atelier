@@ -32,5 +32,7 @@
     { "trigger": "body > button.open", "opened": true, "closed": true, "closeMethod": "escape", "activeAfterClose": "body", "restoredToTrigger": false }
   ],
   "bfcache": { "supported": true, "restored": false, "reasons": ["masked"] },
+  "reflow": { "viewport": { "width": 320, "height": 256 }, "clientWidth": 320, "scrollWidth": 320, "vertical": false, "clipped": false, "offenders": [] },
+  "textSpacing": { "clipped": [] },
   "errors": []
 }

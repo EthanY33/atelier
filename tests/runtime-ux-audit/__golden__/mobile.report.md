@@ -150,5 +150,5 @@ None.
 ## Coverage
 
 - Resources: 1 document, 1 stylesheet, 1 script, 1 manifest, 1 image parsed; skipped: https://cdn.example.com/fastclick/1.0.6/fastclick.min.js (cross-origin); failed: none
-- Rules: 17 total; 14 failed, 0 incomplete, 2 passed, 0 not applicable, 1 skipped (dynamic only), 0 ignored, 0 errors
+- Rules: 19 total; 14 failed, 0 incomplete, 2 passed, 0 not applicable, 3 skipped (dynamic only), 0 ignored, 0 errors
 - Suppressed instances: 1

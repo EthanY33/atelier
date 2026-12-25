@@ -23,6 +23,14 @@ export function viewportOf(ctx) {
   return ctx.html.viewport;
 }
 
+/**
+ * A viewport meta that lays the page out as wide as the device. Without a width
+ * key initial-scale does so too (Chromium and WebKit; Lighthouse accepts it).
+ */
+export function followsDevice({ props }) {
+  return props.width === 'device-width' || (props.width === undefined && props['initial-scale'] !== undefined);
+}
+
 /** NodeRef for the viewport meta (its content attribute when present), or a page ref when it is missing. */
 export function viewportRef(ctx, vp) {
   if (!vp.el) return ctx.ref.page('head', 'no viewport meta');

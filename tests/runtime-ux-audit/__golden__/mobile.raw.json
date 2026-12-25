@@ -462,6 +462,13 @@
       "status": "failed"
     },
     {
+      "id": "atelier/runtime-ux/reflow-horizontal-scroll-at-320",
+      "area": "mobile",
+      "severity": "serious",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
       "id": "atelier/runtime-ux/scroll-hijack",
       "area": "mobile",
       "severity": "critical",
@@ -471,6 +478,13 @@
       "id": "atelier/runtime-ux/tap-target-under-minimum",
       "area": "mobile",
       "severity": "serious",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
+      "id": "atelier/runtime-ux/text-spacing-clips-content",
+      "area": "mobile",
+      "severity": "moderate",
       "status": "skipped",
       "reason": "dynamic-only"
     },

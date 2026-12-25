@@ -170,6 +170,17 @@ describe('html model and selector-match', () => {
     ['a:not(:hover)', 2], ['nav a::before', 2], ['a:before', 2], ['*', 23], ['li:nth-child(-n+2)', 2], ['li:first-of-type', 1],
   ])('querySelectorAll(%j) finds %i', (sel, n) => expect(q(sel)).toHaveLength(n));
 
+  it('reads hex escapes in names, the space that ends one and code points past the last one included', () => {
+    const m = buildHtmlModel('<!doctype html><html><body><p id="123" class="2x a:b"><i>x</i></p><p id="\ufffd">y</p></body></html>');
+    const [first, second] = m.byTag('p');
+    for (const sel of ['#\\31 23', '#\\00003123', '.\\32 x', '.\\32 x.a\\:b', 'body > #\\31 23', '#\\31 23:first-child']) {
+      expect(m.querySelectorAll(sel), sel).toEqual([first]);
+    }
+    expect(m.querySelectorAll('#\\31 23 > i')).toEqual(m.byTag('i'));
+    expect(m.querySelectorAll('#\\31 23 i')).toEqual(m.byTag('i'));
+    expect(m.querySelectorAll('#\\110000')).toEqual([second]);
+  });
+
   it('returns null / [] for unsupported selectors', () => {
     for (const sel of ['a:has(b)', '& a', 'li:nth-child(2n of .on)', 'svg|a', 'a::slotted(b)', ':lang(en)', 'a >> b', '[x', 'a,', ':is()']) {
       expect(compileSelector(sel), sel).toBeNull();

@@ -42,6 +42,7 @@ export const inpEstimateOverBudget = defineRule({
       node: ctx.ref.dynamic({
         selector: (w && typeof w.target === 'string' && w.target) || 'document',
         snippet: `${w?.name ? `${w.name} ` : ''}${ms(est)} ms${parts}`,
+        ignore: w?.ignore,
       }),
       message: `INP estimate ${ms(est)} ms exceeds the ${budget} ms budget (${source}).${hint}`,
       data,
@@ -118,7 +119,7 @@ export const missingContentVisibility = defineRule({
     return sweep.repeatedGroups
       .filter((g) => num(g?.count) >= MIN_ITEMS && num(g?.belowFoldCount) >= MIN_ITEMS && g.contentVisibility === false)
       .map((g) => ({
-        node: ctx.ref.dynamic({ selector: String(g.parentSelector ?? 'document'), snippet: `${g.count} x ${g.signature}` }),
+        node: ctx.ref.dynamic({ selector: String(g.parentSelector ?? 'document'), snippet: `${g.count} x ${g.signature}`, ignore: g.ignore }),
         message: `${g.belowFoldCount} of ${g.count} ${g.signature} items start more than two viewports down; add content-visibility: auto with contain-intrinsic-size to skip their rendering.`,
         data: { belowFoldCount: g.belowFoldCount, count: g.count, signature: String(g.signature ?? '') },
       }));

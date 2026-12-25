@@ -52,10 +52,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - accessibility-design-audit: `--wcag <2.0|2.1|2.2>` (API: `wcagVersion`) picks the WCAG version to check, Level A and AA. The default stays 2.1; 2.2 adds axe's target size rule. It cannot be combined with `--tags`.
 - accessibility-design-audit: the report lists the rules axe could not decide under "Needs manual review", with their elements, instead of only counting them (API: `buildMarkdownReport` takes axe's `incomplete` array). When the tags include `wcag22aa` it also lists the five WCAG 2.2 criteria axe has no rule for, each with a check to make by hand.
 - GitHub Action: a new optional `wcag` input, forwarded as `--wcag` to the accessibility audit.
+- runtime-ux-audit: two rules under `--dynamic`. `reflow-horizontal-scroll-at-320` (serious) names what makes a page scroll sideways when it is laid out 320 CSS px wide (WCAG 1.4.10), and `text-spacing-clips-content` (moderate) names the boxes that cut text off once a reader raises the text spacing to the WCAG 1.4.12 values. The first one is serious, so a `--dynamic` run that passed before can now exit 1. Without `--dynamic` both are only listed as skipped.
 
 ### Changed
 
 - accessibility-design-audit: each element in the report now shows why axe listed it and its HTML, both cut short. The header names the WCAG version when the tags match one, and every report says that axe checks only part of WCAG, so a clean result is not a conformance claim. Reports get longer; `a11y-raw.json`, the default rules and the exit codes are unchanged.
+
+### Fixed
+
+- runtime-ux-audit: `data-atelier-ignore` now also suppresses what `--dynamic` measures in the browser, such as tap targets and focus after a dialog closes, as the docs say. The marker is read in the browser when the element is found, so a script can add it, and may change the classes and the structure around it.
+- runtime-ux-audit: under `--dynamic`, a page load that fails in one probe no longer makes the probes after it fail too.
+- runtime-ux-audit: the "Needs review" section of the report says that inputs were missing only when some were.
+- runtime-ux-audit: two bugs with CSS escapes in selectors. The space that ends a hex escape no longer splits the selector (`#\31 23` is the id `123`), and a hex escape above U+10FFFF no longer makes a rule fail.
 
 ## [1.1.1] - 2026-12-22
 

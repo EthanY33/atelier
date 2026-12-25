@@ -36,7 +36,8 @@ function readIdent(s, i) {
     if (ch === '\\') {
       const hex = /^[0-9a-fA-F]{1,6}\s?/.exec(s.slice(i + 1));
       if (hex) {
-        out += String.fromCodePoint(Number.parseInt(hex[0].trim(), 16));
+        const code = Number.parseInt(hex[0].trim(), 16);
+        out += code > 0x10ffff ? '\ufffd' : String.fromCodePoint(code);
         i += 1 + hex[0].length;
       } else {
         out += s[i + 1] ?? '';
@@ -206,7 +207,13 @@ function tokenizeComplex(s) {
   };
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (ch === '\\') { buf += s.slice(i, i + 2); i++; continue; }
+    if (ch === '\\') {
+      // The whitespace that ends a hex escape ("#\31 23" is the id 123) is not a combinator.
+      const [escape] = /^\\(?:[0-9a-f]{1,6}\s?|[^]?)/i.exec(s.slice(i, i + 8));
+      buf += escape;
+      i += escape.length - 1;
+      continue;
+    }
     if (quote) { buf += ch; if (ch === quote) quote = null; continue; }
     if (ch === '"' || ch === "'") { quote = ch; buf += ch; continue; }
     if (ch === '[') bracket++;

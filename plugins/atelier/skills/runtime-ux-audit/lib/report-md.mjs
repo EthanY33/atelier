@@ -193,7 +193,7 @@ export function buildMarkdownReport(result) {
   if (!run.incomplete.length) {
     lines.push('None.', '');
   } else {
-    lines.push(`These findings rest on something being absent, but some inputs were missing${missing.length ? ` (${missing.join('; ')})` : ''}. Check them by hand.`, '');
+    lines.push(`The audit could not confirm these findings${missing.length ? `; some inputs were missing (${missing.join('; ')})` : ''}. Check them by hand.`, '');
     for (const v of run.incomplete) {
       renderEntry(lines, v);
       lines.push('');
