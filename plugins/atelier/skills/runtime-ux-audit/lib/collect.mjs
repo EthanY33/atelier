@@ -55,6 +55,9 @@ function lineIndex(text) {
   };
 }
 
+const quoted = (s) => `"${String(s).replace(/["\\]/g, '\\$&')}"`;
+const moduleSelector = (display) => `import(${quoted(display)})`;
+
 function pngSize(bytes) {
   const b = bytes;
   if (!b || b.length < 24) return null;
@@ -413,7 +416,8 @@ export async function collect(input, opts = {}) {
       const abs = urls.resolveFrom(spec, script.url);
       if (!abs || seenScriptUrls.has(abs)) continue;
       if (depth + 1 > limits.maxModuleDepth) {
-        addResource({ order: nextOrder++, kind: 'module', displayPath: urls.toDisplay(abs), status: 'skipped', reason: 'depth' });
+        const display = urls.toDisplay(abs);
+        addResource({ order: nextOrder++, kind: 'module', displayPath: display, status: 'skipped', reason: 'depth', selector: moduleSelector(display) });
         continue;
       }
       await addScript({ kind: 'module-import', type: 'module', el: script.el, anchorEl: script.anchorEl, absUrl: abs, depth: depth + 1 });
@@ -429,7 +433,7 @@ export async function collect(input, opts = {}) {
       const selector = `script:inline(${inlineScriptCount})`;
       const source = normalizeText(inlineText);
       const parsed = parseJs(source, { module: type === 'module' });
-      addResource({ order, kind: 'script', displayPath: selector, status: parsed.error ? 'parse-error' : 'parsed', reason: parsed.error ? `${parsed.error.message} at ${parsed.error.line ?? '?'}:${parsed.error.column ?? '?'}` : null });
+      addResource({ order, kind: 'script', displayPath: selector, status: parsed.error ? 'parse-error' : 'parsed', reason: parsed.error ? `${parsed.error.message} at ${parsed.error.line ?? '?'}:${parsed.error.column ?? '?'}` : null, selector });
       rec = {
         order, displayPath: docDisplay, kind: 'inline', type, el, src: null, source, rawText: inlineText,
         ast: parsed.ast, error: parsed.error, comments: parsed.comments, selector, inDocument: true,
@@ -442,19 +446,19 @@ export async function collect(input, opts = {}) {
       }
       seenScriptUrls.add(absUrl);
       const res = await load(absUrl, resourceKind);
+      const srcAttr = kind === 'external' ? (el.attrs.find((a) => a.name === 'src')?.value ?? res.display) : null;
+      const selector = kind === 'external' ? `script[src=${quoted(srcAttr)}]` : moduleSelector(res.display);
       if (!res.ok) {
-        addResource({ order, kind: resourceKind, displayPath: res.display, status: res.status, reason: res.reason });
+        addResource({ order, kind: resourceKind, displayPath: res.display, status: res.status, reason: res.reason, selector });
         return;
       }
       const rawText = decodeText(res.bytes);
       const source = normalizeText(rawText);
       const parsed = parseJs(source, { module: type === 'module' });
-      addResource({ order, kind: resourceKind, displayPath: res.display, status: parsed.error ? 'parse-error' : 'parsed', reason: parsed.error ? `${parsed.error.message} at ${parsed.error.line ?? '?'}:${parsed.error.column ?? '?'}` : null });
-      const srcAttr = kind === 'external' ? (el.attrs.find((a) => a.name === 'src')?.value ?? res.display) : null;
+      addResource({ order, kind: resourceKind, displayPath: res.display, status: parsed.error ? 'parse-error' : 'parsed', reason: parsed.error ? `${parsed.error.message} at ${parsed.error.line ?? '?'}:${parsed.error.column ?? '?'}` : null, selector });
       rec = {
         order, displayPath: res.display, kind, type, el, src: kind === 'external' ? srcAttr : res.display, source, rawText,
-        ast: parsed.ast, error: parsed.error, comments: parsed.comments,
-        selector: kind === 'external' ? `script[src="${String(srcAttr).replace(/["\\]/g, '\\$&')}"]` : `import("${res.display.replace(/["\\]/g, '\\$&')}")`,
+        ast: parsed.ast, error: parsed.error, comments: parsed.comments, selector,
         inDocument: false, anchorEl: anchorEl ?? el, url: res.finalUrl, lineOffset: 0, columnOffset: 0,
       };
     }
@@ -604,6 +608,8 @@ export async function collect(input, opts = {}) {
   const firstParty = (kinds) => resources.filter((r) => kinds.includes(r.kind) && !(r.status === 'skipped' && COMPLETE_SKIP_REASONS.has(r.reason)) && r.reason !== 'duplicate');
   const cssComplete = firstParty(['stylesheet']).every((r) => r.status === 'parsed');
   const jsComplete = firstParty(['script', 'module']).every((r) => r.status === 'parsed');
+  // What findings in the scripts that were not read would be called, third-party ones included.
+  const unreadScripts = resources.filter((r) => r.selector && r.status !== 'parsed').map((r) => r.selector);
 
   return {
     page: Object.freeze({
@@ -622,6 +628,7 @@ export async function collect(input, opts = {}) {
     scripts: [...scripts, ...eventAttrScripts],
     cssComplete,
     jsComplete,
+    unreadScripts,
     manifest,
     cspMetas,
     resources: resources.map((r) => Object.freeze({ ...r })),

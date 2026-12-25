@@ -210,6 +210,7 @@ export const vtaRootTransformed = {
   severity: 'moderate',
   confidence: 'high',
   methods: ['css'],
+  needsAllScripts: true,
   phase: 'static',
   description: 'The root element has a transform, filter, opacity below 1 or will-change: transform on a page that uses view transitions.',
   helpUrl: HELP.vtUsing,

@@ -78,6 +78,27 @@ describe('accessibility-design-audit CLI (spawned)', () => {
     expect(existsSync(join(tmp, 'out-bad', 'a11y-raw.json'))).toBe(true);
   });
 
+  it('both audits keep their known findings in .atelier/audit-baseline.json', async () => {
+    const cwd = join(tmp, 'existing-site');
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, 'index.html'), BAD_HTML.replace('<body>', '<body onunload="send()">'), 'utf8');
+    for (const audit of ['a11y', 'ux']) {
+      const before = await run([BIN, audit, 'index.html', 'out'], { cwd });
+      expect(before.status, before.stderr).toBe(1);
+      const update = await run([BIN, audit, 'index.html', 'out', '--update-baseline'], { cwd });
+      expect(update.status, update.stderr).toBe(0);
+      expect(update.stdout).toContain(`Baseline written to: ${join(cwd, '.atelier', 'audit-baseline.json')}\n`);
+    }
+    const { a11y, ux } = JSON.parse(readFileSync(join(cwd, '.atelier', 'audit-baseline.json'), 'utf8'));
+    expect(new Set([...a11y, ...ux].map((e) => e.page))).toEqual(new Set(['../index.html']));
+    expect([a11y, ux].every((list) => list.length > 0)).toBe(true);
+    for (const audit of ['a11y', 'ux']) {
+      const gate = await run([BIN, audit, 'index.html', 'out', '--baseline', '.atelier/audit-baseline.json'], { cwd });
+      expect(gate.status, gate.stderr).toBe(0);
+      expect(gate.stdout).toMatch(/^Violations: critical 0, serious 0, moderate 0, minor 0\nBaseline: \d+ known findings? left out, 0 fixed$/m);
+    }
+  });
+
   it('clean page over HTTP with --out: exit 0', async () => {
     const r = await run([INDEX, server.url('/ok'), '--out', 'out-ok']);
     expect(r.status, r.stderr).toBe(0);

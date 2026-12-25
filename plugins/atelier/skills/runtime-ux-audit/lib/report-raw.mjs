@@ -12,8 +12,9 @@ const instancesOf = (v) => v.nodes.length + (v.nodesTruncated ?? 0);
  * @param {{ violations: object[] }} run
  * @param {string[]} areas
  * @param {string} failOn - see lib/gate.mjs
+ * @param {number} [baselined] - findings that a baseline left out of the run
  */
-export function summarize(run, areas, failOn) {
+export function summarize(run, areas, failOn, baselined) {
   const rules = zero();
   const instances = zero();
   const byArea = {};
@@ -26,7 +27,8 @@ export function summarize(run, areas, failOn) {
       byArea[v.area].instances += instancesOf(v);
     }
   }
-  return { pass: passes(run.violations.map((v) => v.severity), failOn), failOn, rules, instances, byArea };
+  const pass = passes(run.violations.map((v) => v.severity), failOn);
+  return { pass, failOn, ...(baselined === undefined ? {} : { baselined }), rules, instances, byArea };
 }
 
 function cleanNode(n) {
@@ -71,6 +73,7 @@ export function buildRaw(result) {
       const out = { id: r.id, area: r.area, severity: r.severity, status: r.status };
       if (r.reason) out.reason = r.reason;
       if (r.suppressed) out.suppressed = r.suppressed;
+      if (r.baselined) out.baselined = r.baselined;
       return out;
     }),
     resources: result.resources.map((r) => {

@@ -148,6 +148,7 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
         ROOT: '',
         OUT: 'out',
         FAIL_ON: '',
+        BASELINE: '',
         A11Y_IGNORE: '',
         A11Y_EXCLUDE: '',
         UX_IGNORE: '',
@@ -256,6 +257,19 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('ran a11y page.html --out out/a11y --fail-on=moderate --ignore=image-alt --ignore=region --ignore=html-has-lang\n');
     expect(r.stdout).toContain('ran ux page.html --out out/ux --fail-on=moderate --ignore=no-unload-handler --ignore=z-index-literal-smell\n');
+  });
+
+  it('passes the baseline to both audits, also when its name starts with a dash', () => {
+    const known = join(tmp, '-known.json');
+    writeFileSync(known, '{ "schemaVersion": "1", "a11y": [], "ux": [] }');
+    for (const path of ['../-known.json', '-known.json']) {
+      const r = run('a11y,ux', { BASELINE: path, STUB_A11Y: '1' });
+      expect(r.status, r.stderr).toBe(1);
+      expect(r.stdout).toContain(`ran a11y page.html --out out/a11y --baseline=${path}\n`);
+      expect(r.stdout).toContain(`ran ux page.html --out out/ux --baseline=${path}\n`);
+      // The report script reads the file too. A CLI that is not a stub would have refused the missing one.
+      expect(r.stdout.includes('::warning::atelier could not write')).toBe(path === '-known.json');
+    }
   });
 
   it('passes each line of a11y-exclude as one argument, unread by the shell', () => {

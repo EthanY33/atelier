@@ -6,7 +6,7 @@
  *
  * Environment:
  *   OUT, TARGET, ROOT, FAIL_ON,          the Action's inputs of those names
- *   ANNOTATIONS
+ *   BASELINE, ANNOTATIONS
  *   A11Y_CODE, UX_CODE                   the exit code of each audit in this
  *                                        run, empty when it was not selected
  *   GITHUB_OUTPUT, GITHUB_STEP_SUMMARY   the files GitHub reads after the step
@@ -16,11 +16,12 @@ import { appendFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { openBaseline } from '../lib/baseline.mjs';
 import { isMain } from '../lib/cli.mjs';
 import { DEFAULT_FAIL_ON, failingSeverities } from '../lib/gate.mjs';
 import { readJsonFile, readTextFile } from '../lib/io.mjs';
 import { formatError } from '../lib/preflight.mjs';
-import { formatTarget, groupByImpact, mdCodeSpan } from '../skills/accessibility-design-audit/index.mjs';
+import { formatTarget, groupByImpact, mdCodeSpan, newViolations } from '../skills/accessibility-design-audit/index.mjs';
 import { isInside, safeRealpath } from '../skills/runtime-ux-audit/lib/url.mjs';
 
 /** The most bytes the job summary may take. GitHub drops one over 1 MiB. */
@@ -74,16 +75,19 @@ const AUDITS = [
  * nothing, so whatever is in its folder is from an earlier run and stays unread.
  * @param {string} out - the report folder
  * @param {Record<string, string|undefined>} codes - exit code per audit id, empty when not selected
+ * @param {{ url: string, baseline?: string }} page - the audited page, and the baseline the audits were given
  * @returns {Array<{ id: string, name: string, reportPath: string, failed?: boolean,
  *   counts?: { critical: number, serious: number, moderate: number, minor: number, total: number },
  *   findings?: Array<{ rule: string, severity: string, help: string, helpUrl: string, instances: number, selector: string, location?: string }>,
  *   report?: string }>}
  */
-export function readAudits(out, codes) {
+export function readAudits(out, codes, page) {
   return AUDITS.filter(({ id }) => codes[id]).map(({ id, name, count, findings }) => {
     const reportPath = join(out, id, `${id}-report.md`);
     if (codes[id] !== '0' && codes[id] !== '1') return { id, name, reportPath };
     const raw = readJsonFile(join(out, id, `${id}-raw.json`));
+    // ux-raw.json holds only what counts, but a11y-raw.json also what the baseline accepts.
+    if (id === 'a11y' && page.baseline) raw.violations = newViolations(raw.violations, openBaseline(id, page));
     return { id, name, reportPath, failed: codes[id] === '1', counts: count(raw), findings: findings(raw), report: readTextFile(reportPath) };
   });
 }
@@ -232,7 +236,7 @@ export function buildAnnotations(audits, page, failOn) {
  */
 export function main(env = process.env, { stdout = process.stdout, stderr = process.stderr } = {}) {
   try {
-    const audits = readAudits(env.OUT, { a11y: env.A11Y_CODE, ux: env.UX_CODE });
+    const audits = readAudits(env.OUT, { a11y: env.A11Y_CODE, ux: env.UX_CODE }, { url: env.TARGET, baseline: env.BASELINE });
     appendFileSync(env.GITHUB_OUTPUT, buildOutputs(audits));
     appendFileSync(env.GITHUB_STEP_SUMMARY, buildSummary(audits));
     if (env.ANNOTATIONS !== 'false') {

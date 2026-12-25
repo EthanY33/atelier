@@ -63,6 +63,7 @@ Claude Code installs a marketplace plugin by copying `plugins/atelier/` into `~/
 | `io.mjs` | Read text and JSON written by Windows tools (UTF-8 BOM, UTF-16) and name the file in every error |
 | `doctor.mjs` | The checks behind `atelier doctor` and `/atelier-doctor` |
 | `gate.mjs` | Decide which findings fail an audit, for both audits and the GitHub Action |
+| `baseline.mjs` | Keep the findings a site already has in a file and tell which ones are new, for both audits and the GitHub Action |
 
 ## Exit codes
 
@@ -71,14 +72,14 @@ All CLIs share one convention so they compose in scripts and CI:
 | Code | Meaning |
 |---|---|
 | `0` | Success. For audits: no critical or serious findings, by default. |
-| `1` | Audits only: critical or serious findings, by default; `--fail-on` changes which ones count. |
+| `1` | Audits only: critical or serious findings, by default; `--fail-on` changes which ones count, and `--baseline` leaves out the known ones. |
 | `2` | Could not run: bad arguments, missing input, missing prerequisite, or an internal error. |
 
 ## Security posture
 
 - No process is ever spawned through a shell; binaries are resolved on `PATH` and invoked directly.
 - Values from `brand.json` or page content are escaped for the context they land in: HTML text and attributes, CSS, inline scripts, JavaScript string literals, Markdown.
-- Skills write only inside the output directory they are given; the demo refuses to touch the working directory, its parents, the home directory, or the plugin itself.
+- Skills write only inside the output directory they are given. The one exception is an audit with `--update-baseline`, which also writes its baseline file. The demo refuses to touch the working directory, its parents, the home directory, or the plugin itself.
 - `runtime-ux-audit`'s static pass never executes page JavaScript and fetches only same-origin subresources, with size and time caps.
 - No telemetry and no network access beyond the pages you ask atelier to audit or record.
 

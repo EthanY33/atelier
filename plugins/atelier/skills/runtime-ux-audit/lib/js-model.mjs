@@ -220,9 +220,10 @@ function declare(scope, name, fn) {
 /**
  * Build a JsModel from collector script records.
  * @param {Array<object>} scripts - ScriptInfo records (ast may be null)
- * @param {{ complete?: boolean }} [opts]
+ * @param {{ complete?: boolean, unread?: string[] }} [opts] - unread: selectors of the scripts that
+ *   are not in `scripts`, or that did not parse
  */
-export function buildJsModel(scripts, { complete = true } = {}) {
+export function buildJsModel(scripts, { complete = true, unread = [] } = {}) {
   const calls = [];
   const listeners = [];
   const assignments = [];
@@ -235,6 +236,7 @@ export function buildJsModel(scripts, { complete = true } = {}) {
   // handler: it runs when the event fires, not when the page loads.
   const handlerPrograms = new Set();
   let truncated = false;
+  const notWhollyRead = new Set(unread);
 
   // A record's ancestors are listed on demand from parent links that records
   // share, and only the latest list is kept. A copy of the path on every
@@ -316,6 +318,7 @@ export function buildJsModel(scripts, { complete = true } = {}) {
       const depth = ancestors.length;
       if (depth > MAX_JS_DEPTH) {
         truncated = true;
+        notWhollyRead.add(script.selector);
         return false;
       }
       const parent = ancestors[depth - 1];
@@ -677,6 +680,8 @@ export function buildJsModel(scripts, { complete = true } = {}) {
 
   return Object.freeze({
     complete: Boolean(complete) && !truncated,
+    /** Selectors of the scripts that can hold code the model does not have. */
+    unread: Object.freeze([...notWhollyRead]),
     scripts: Object.freeze(scripts),
     calls: Object.freeze(calls),
     listeners: Object.freeze(listeners),

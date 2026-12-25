@@ -2,7 +2,7 @@
 
 This page is the atelier 1.0 stability contract: for each skill, the functions it exports, the options they take and their defaults, what they return and throw, the CLI flags, the files written and the exit codes. Everything listed here follows semver from 1.0.0. Each skill's `SKILL.md` is the version Claude reads; this page is for people and scripts.
 
-[Semver policy](#semver-policy) / [Conventions](#conventions) / [atelier CLI](#the-atelier-cli) / [brand-memory](#brand-memory) / [design-token-sync](#design-token-sync) / [og-card-generator](#og-card-generator) / [responsive-image-pipeline](#responsive-image-pipeline) / [brand-asset-pipeline](#brand-asset-pipeline) / [accessibility-design-audit](#accessibility-design-audit) / [html-to-video](#html-to-video) / [runtime-ux-audit](#runtime-ux-audit) / [GitHub Action](#github-action) / [Shared library](#shared-library) / [brand.json](#brandjson) / [ux-raw.json](#ux-rawjson) / [Error codes](#error-codes)
+[Semver policy](#semver-policy) / [Conventions](#conventions) / [atelier CLI](#the-atelier-cli) / [brand-memory](#brand-memory) / [design-token-sync](#design-token-sync) / [og-card-generator](#og-card-generator) / [responsive-image-pipeline](#responsive-image-pipeline) / [brand-asset-pipeline](#brand-asset-pipeline) / [accessibility-design-audit](#accessibility-design-audit) / [html-to-video](#html-to-video) / [runtime-ux-audit](#runtime-ux-audit) / [GitHub Action](#github-action) / [Shared library](#shared-library) / [brand.json](#brandjson) / [ux-raw.json](#ux-rawjson) / [Audit baseline](#audit-baseline) / [Error codes](#error-codes)
 
 ## Semver policy
 
@@ -16,13 +16,14 @@ Covered:
 - The inputs, defaults, outputs, report paths and exit codes of the [GitHub Action](#github-action).
 - `brand.schema.json`. In 1.x it only gains optional fields: no new required field, no removed field, no narrower type, pattern or enum. A brand.json that is valid under 1.0 stays valid in every 1.x release. A brand.json that uses a field added in 1.y needs atelier 1.y or newer, because unknown keys are rejected.
 - `ux-raw.json` with `schemaVersion` `"1.0"` or `"1.1"` ([below](#ux-rawjson)).
+- The [audit baseline](#audit-baseline) file with `schemaVersion` `"1"`.
 - runtime-ux-audit rule ids and suppression markers. A rule id is never reused for a different check.
 - The minimum Node version, 22. Raising it is a breaking change.
 
 Not covered (may change in any release; the CHANGELOG lists each change):
 
 - Human-readable text: `--help` output, progress lines, warning and error message wording, the layout of `a11y-report.md` and `ux-report.md`, and the GitHub Action's job summary and annotations. Match errors on `err.code`, not on the message.
-- Which pages pass an audit. Minor releases may add runtime-ux rules, any release may tune a rule's detection or severity to cut false positives, and a dependency upgrade may add axe-core rules. A page that passes on 1.0 can fail on a later 1.x. To keep a CI gate fixed, pin an exact release (`EthanY33/atelier@v1.0.0`) instead of `@v1`.
+- Which pages pass an audit. Minor releases may add runtime-ux rules, any release may tune a rule's detection or severity to cut false positives, and a dependency upgrade may add axe-core rules. A page that passes on 1.0 can fail on a later 1.x. To keep a CI gate fixed, pin an exact release (`EthanY33/atelier@v1.0.0`) instead of `@v1`. The same goes for how a [baseline](#audit-baseline) recognizes a finding: after a change, a known one can count as new until you record it again.
 - Byte-exact output. Images, cards and videos can differ across releases as sharp, libvips, Chromium and ffmpeg change.
 - Exports and files not on this page: modules under a skill's `lib/`, `rules/`, `dynamic/` or `emitters/` folders, `USAGE` strings, test hooks, `scripts/action-report.mjs`, `scripts/run-demo.mjs` and the layout of `atelier demo` output.
 - Dependency versions. Pins can move in any release.
@@ -50,7 +51,7 @@ Importing a skill never starts its CLI, including under `node -e`.
 | Exit code | Meaning |
 |---|---|
 | `0` | Success. For audits: no critical or serious findings, by default. |
-| `1` | Audits: critical or serious findings, by default; `--fail-on` changes which ones count. `atelier brand validate`: schema errors. `atelier doctor`: a check failed. |
+| `1` | Audits: critical or serious findings, by default; `--fail-on` changes which ones count, and `--baseline` leaves out the known ones. `atelier brand validate`: schema errors. `atelier doctor`: a check failed. |
 | `2` | Usage error, or the command could not run: missing input, missing prerequisite, invalid brand.json, runtime failure. |
 
 ## The atelier CLI
@@ -309,7 +310,7 @@ Exit codes: 0 assets written; 2 usage error or failure.
 
 ### Exports
 
-- `auditPage(opts): Promise<{ violations, pass, reportPath, rawPath, url, tags }>`. Opens the page, waits for the load event, then up to `settleTimeoutMs` for network idle and web fonts, then `waitFor`; runs axe; writes the report and the raw JSON. Nothing is written when the audit cannot run. `violations` is `{ critical, serious, moderate, minor, all }`, each an array of axe violation objects. `pass` is false when a violation has the `failOn` impact or a worse one. `url` is the audited URL (a file path becomes a `file://` URL). A page opened from disk only loads files under `root`; see [Local pages](#local-pages).
+- `auditPage(opts): Promise<{ violations, pass, reportPath, rawPath, url, tags }>`. Opens the page, waits for the load event, then up to `settleTimeoutMs` for network idle and web fonts, then `waitFor`; runs axe; writes the report and the raw JSON. Nothing is written when the audit cannot run. `violations` is `{ critical, serious, moderate, minor, all }`, each an array of axe violation objects. `pass` is false when a violation has the `failOn` impact or a worse one. `url` is the audited URL (a file path becomes a `file://` URL). With `baseline`, `violations` holds only new ones, and the result also has `baselined`, the number of elements left out, and `fixed`, the known findings that are gone, as `{ rule, selector, count }`. With `baseline` or `updateBaseline` it has `notChecked`, the number of known findings that the run [could not look for](#audit-baseline). A page opened from disk only loads files under `root`; see [Local pages](#local-pages).
 
   | Option | Default | Meaning |
   |---|---|---|
@@ -320,6 +321,8 @@ Exit codes: 0 assets written; 2 usage error or failure.
   | `failOn` | `'serious'` | The least serious impact that makes `pass` false: `'critical'`, `'serious'`, `'moderate'`, `'minor'`, or `'none'` for always true. A violation without an impact never counts. |
   | `ignore` | none | axe rule ids to skip, an array or one string; an unknown id throws |
   | `exclude` | none | CSS selectors of elements to leave out with everything inside them, frames and shadow roots included; an array or one string. A selector matches in the page itself, not inside its frames or shadow roots. One that matches nothing is allowed; one the browser cannot parse throws. |
+  | `baseline` | none | Path to a [baseline](#audit-baseline) file. The known findings in it do not count. |
+  | `updateBaseline` | `false` | Write the findings of this run to `baseline`, by default `.atelier/audit-baseline.json`, and leave nothing out |
   | `timeoutMs` | `30000` | Navigation, load event and `waitFor` timeout |
   | `settleTimeoutMs` | `10000` | Maximum wait for network idle and fonts (best effort) |
   | `analyzeTimeoutMs` | `60000` | Maximum time for the axe run |
@@ -328,14 +331,14 @@ Exit codes: 0 assets written; 2 usage error or failure.
   | `onWarning` | print to stderr | `(message: string) => void`; called once per blocked local file for the first five, then once more to say that others were blocked and are not listed |
   | `browser` | launch one | A Playwright `Browser` to reuse; it is left open |
 
-  Throws an `AuditError` with one of these codes: `INPUT_NOT_FOUND`, `INPUT_IS_DIRECTORY`, `OUTSIDE_ROOT`, `INVALID_URL`, `UNSUPPORTED_SCHEME`, `INVALID_TAGS`, `UNKNOWN_TAG`, `UNKNOWN_RULE`, `NAVIGATION_FAILED`, `HTTP_ERROR`, `LOAD_TIMEOUT`, `WAIT_FOR_FAILED`, `INVALID_SELECTOR`, `ANALYZE_TIMEOUT`, `NO_RULES`. Throws `AXE_MISSING`, `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` when a prerequisite is missing, and a `TypeError` for an invalid option.
+  Throws an `AuditError` with one of these codes: `INPUT_NOT_FOUND`, `INPUT_IS_DIRECTORY`, `OUTSIDE_ROOT`, `INVALID_URL`, `UNSUPPORTED_SCHEME`, `INVALID_TAGS`, `UNKNOWN_TAG`, `UNKNOWN_RULE`, `NAVIGATION_FAILED`, `HTTP_ERROR`, `LOAD_TIMEOUT`, `WAIT_FOR_FAILED`, `INVALID_SELECTOR`, `ANALYZE_TIMEOUT`, `NO_RULES`. Throws `AXE_MISSING`, `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` when a prerequisite is missing, `BASELINE_INVALID` for a baseline file it cannot use, and a `TypeError` for an invalid option.
 - `AuditError`. `Error` subclass with `name: 'AuditError'` and `code`.
 - `DEFAULT_TAGS: readonly string[]`. `['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']`.
 - `groupByImpact(violations: object[]): { critical, serious, moderate, minor, all }`. Violations without a known impact appear only in `all`.
-- `buildMarkdownReport({ url, finalUrl?, timestamp, violations, tags?, axeVersion?, incompleteCount?, failOn?, ignore?, exclude? }): string`. The report text; `violations` is the grouped object.
+- `buildMarkdownReport({ url, finalUrl?, timestamp, violations, tags?, axeVersion?, incompleteCount?, failOn?, ignore?, exclude?, baseline? }): string`. The report text; `violations` is the grouped object, and `baseline` is `{ page, leftOut, notChecked?, update? }` for the `Baselined` line.
 - `runCli(argv?: string[], { stdout?, stderr? }?): Promise<number>`. `stdout` and `stderr` are objects with `write(s)`.
 
-`mdCodeSpan`, `formatTarget` and `USAGE` are also exported, for the tests; they are not covered.
+`mdCodeSpan`, `formatTarget`, `newViolations` and `USAGE` are also exported, for the tests and the GitHub Action; they are not covered.
 
 ### CLI
 
@@ -347,9 +350,11 @@ atelier a11y <url|file> [outDir] [options]
 
 `--fail-on <critical|serious|moderate|minor|none>` (default `serious`), `--ignore <rule-id>` and `--exclude <selector>` set the options `failOn`, `ignore` and `exclude`. Repeat the last two to give more than one. The report names each of the three that is not the default.
 
-Writes `<outDir>/a11y-report.md` (counts, then one section per impact with up to 5 selectors per rule) and `<outDir>/a11y-raw.json` (the full axe result). stdout: `Report written to: <path>`, then `Violations: critical N, serious N, moderate N, minor N`.
+`--baseline <file>` and `--update-baseline` set `baseline` and `updateBaseline`. See [Audit baseline](#audit-baseline).
 
-Exit codes: 0 no critical or serious violations, by default, or none at the `--fail-on` level or worse; 1 at least one; 2 usage error or the audit could not run, whatever `--fail-on` says.
+Writes `<outDir>/a11y-report.md` (counts, then one section per impact with up to 5 selectors per rule) and `<outDir>/a11y-raw.json` (the full axe result, which keeps the violations that a baseline leaves out; with either baseline flag, each element also has axe's `ancestry`). stdout: `Report written to: <path>`, then `Violations: critical N, serious N, moderate N, minor N`, then the `Baseline` lines when a baseline flag is given.
+
+Exit codes: 0 no critical or serious violations, by default, or none at the `--fail-on` level or worse, and with `--update-baseline` whatever was found; 1 at least one; 2 usage error or the audit could not run, whatever the other flags say.
 
 ### Local pages
 
@@ -412,15 +417,17 @@ Exit codes: 0 video written; 2 usage or runtime error.
   | `areas` | all four | Array of area names |
   | `ignore` | `[]` | Rule ids to skip, short (`no-unload-handler`) or full |
   | `failOn` | `'serious'` | The least serious severity that makes `pass` false: `'critical'`, `'serious'`, `'moderate'`, `'minor'`, or `'none'` for always true |
+  | `baseline` | none | Path to a [baseline](#audit-baseline) file. The known findings in it do not count. |
+  | `updateBaseline` | `false` | Write the findings of this run to `baseline`, by default `.atelier/audit-baseline.json`, and leave nothing out. Not with `write: false`. |
   | `allowOrigins` | `[]` | Extra http(s) origins to fetch subresources from (and, under `dynamic`, that a local page may reach) |
   | `limits` | `{ timeoutMs: 10000, maxBytes: 2097152 }` | Per-request network timeout and size cap. All requests together get 30 seconds, or three times `timeoutMs` if that is longer. |
   | `timestamp` | now | ISO 8601 report time; fix it for byte-identical output |
   | `write` | `true` | `false` returns the reports without writing files |
-  | `cwd` | `process.cwd()` | Base for relative `url`, `brand` and `outDir` |
+  | `cwd` | `process.cwd()` | Base for relative `url`, `brand`, `baseline` and `outDir` |
 
-  `Result` is `{ violations: { critical, serious, moderate, minor, all }, incomplete, metrics, summary, pass, raw, markdown, reportPath, rawPath }`. `raw` is the `ux-raw.json` object; `violations`, `incomplete`, `metrics` and `summary` are taken from it; `pass` is true when no violation is at the `failOn` level or worse, so by default when none is critical or serious; `markdown` is the `ux-report.md` text; the paths are `null` when `write` is `false`.
+  `Result` is `{ violations: { critical, serious, moderate, minor, all }, incomplete, metrics, summary, pass, raw, markdown, reportPath, rawPath }`. `raw` is the `ux-raw.json` object; `violations`, `incomplete`, `metrics` and `summary` are taken from it; `pass` is true when no violation is at the `failOn` level or worse, so by default when none is critical or serious; `markdown` is the `ux-report.md` text; the paths are `null` when `write` is `false`. With `baseline`, `violations` holds only new ones, `summary.baselined` is the number of findings left out, and the result also has `fixed`, the known findings that are gone, as `{ rule, selector, count }`. With `baseline` or `updateBaseline` it has `notChecked`, the number of known findings that the run [could not look for](#audit-baseline).
 
-  Throws a `UxAuditError` with one of these codes: `USAGE` (invalid option, bad URL or origin, document outside `root`), `INPUT_NOT_FOUND`, `SCHEME_NOT_ALLOWED`, `COLLECT_FAILED` (document fetch failed, refused redirect, document over the size cap, HTML nested more than 512 elements deep), `BRAND_INVALID` (`err.path` names the field), `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING`, `DYNAMIC_FAILED`.
+  Throws a `UxAuditError` with one of these codes: `USAGE` (invalid option, bad URL or origin, document outside `root`), `INPUT_NOT_FOUND`, `SCHEME_NOT_ALLOWED`, `COLLECT_FAILED` (document fetch failed, refused redirect, document over the size cap, HTML nested more than 512 elements deep), `BRAND_INVALID` (`err.path` names the field), `BASELINE_INVALID`, `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING`, `DYNAMIC_FAILED`.
 - `UxAuditError`. Subclass of the shared `PreflightError` with `code`, `hint` (the same string as `fix`) and, for `BRAND_INVALID`, `path`.
 - `RULES`. Frozen array of the rule objects. Covered fields: `id` (`atelier/runtime-ux/<name>`), `area`, `severity` (`critical`, `serious`, `moderate`, `minor`), `confidence` (`high`, `medium`, `low`), `methods`, `phase` (`static` or `dynamic`), `requires` (`['http']` when the rule needs an http(s) input), `description`, `helpUrl`. Rule `check` functions are internal. Minor releases may add rules.
 - `main(argv?: string[]): Promise<number>`. The CLI; it writes to `process.stdout` and `process.stderr`.
@@ -443,16 +450,18 @@ atelier ux <url|file> [outDir] [options]
 | `--area <name>` | all four | Repeatable or comma separated |
 | `--ignore <rule-id>` | | Repeatable |
 | `--fail-on <level>` | `serious` | The least serious finding that gives exit code 1: `critical`, `serious`, `moderate`, `minor`, or `none` |
+| `--baseline <file>` | none | Leave out the known findings in this [baseline](#audit-baseline) file |
+| `--update-baseline` | off | Write the findings of this run to the `--baseline` file, by default `.atelier/audit-baseline.json`, and exit 0 |
 | `--allow-origin <origin>` | | Repeatable |
 | `--timeout <ms>` | `10000` | Per-request network timeout. All requests together get 30 seconds, or three times this value if that is longer. |
 | `--max-bytes <n>` | `2097152` | Per-resource size cap |
 | `--timestamp <iso>` | now | Fixed report time |
 
-Writes `<outDir>/ux-report.md` and `<outDir>/ux-raw.json`. stdout: `Report written to: <path>`, `Violations: critical N, serious N, moderate N, minor N`, and under `--dynamic` `INP est.: N ms (budget M ms)`. When a same-origin stylesheet or script could not be loaded or parsed, stderr gets one `atelier: warning: ...` line with the counts and the report a `Not read:` line under `Pass:`; stdout, `ux-raw.json` and the exit code stay the same. The same inputs and timestamp give byte-identical files.
+Writes `<outDir>/ux-report.md` and `<outDir>/ux-raw.json`. stdout: `Report written to: <path>`, `Violations: critical N, serious N, moderate N, minor N`, under `--dynamic` `INP est.: N ms (budget M ms)`, and the `Baseline` lines when a baseline flag is given. When a same-origin stylesheet or script could not be loaded or parsed, stderr gets one `atelier: warning: ...` line with the counts and the report a `Not read:` line under `Pass:`; stdout, `ux-raw.json` and the exit code stay the same. The same inputs and timestamp give byte-identical files.
 
 Suppression: `data-atelier-ignore="<rule-id>"` on an element or an ancestor, `/* atelier-ignore <rule-id> */` before a CSS rule or declaration, or `// atelier-ignore <rule-id>` on or above a JS line. Without an id the marker suppresses every rule at that spot.
 
-Exit codes: 0 no critical or serious findings, by default, or none at the `--fail-on` level or worse; 1 at least one; 2 usage error or the audit could not run, whatever `--fail-on` says. "Needs review" findings (`incomplete`) never fail the audit.
+Exit codes: 0 no critical or serious findings, by default, or none at the `--fail-on` level or worse, and with `--update-baseline` whatever was found; 1 at least one; 2 usage error or the audit could not run, whatever the other flags say. "Needs review" findings (`incomplete`) never fail the audit.
 
 ## GitHub Action
 
@@ -466,6 +475,7 @@ Exit codes: 0 no critical or serious findings, by default, or none at the `--fai
 | `brand` | none | `--brand` of `atelier ux`, which reads `./.atelier/brand.json` without it |
 | `root` | the HTML file's folder | `--root` of both audits |
 | `fail-on` | `serious` | `--fail-on` of both audits |
+| `baseline` | none | `--baseline` of both audits. There is no input for `--update-baseline`: record the file with the CLI. |
 | `a11y-ignore` | none | Rule ids for `--ignore` of `atelier a11y`, separated by commas or newlines |
 | `a11y-exclude` | none | Selectors for `--exclude` of `atelier a11y`, one per line, because a selector can contain commas |
 | `ux-ignore` | none | Rule ids for `--ignore` of `atelier ux`, separated by commas or newlines |
@@ -482,7 +492,7 @@ Exit codes: 0 no critical or serious findings, by default, or none at the `--fai
 | `ux-serious` | Serious rules that failed in the runtime UX audit |
 | `violations-total` | Failed rules of every severity, over the audits that finished, axe rules without an impact included |
 
-Outputs are strings. The counts are those on each CLI's `Violations:` line, at any `fail-on` level. An audit that was not selected or exited 2 leaves its counts empty, not `0`, and `violations-total` is empty when no audit finished.
+Outputs are strings. The counts are those on each CLI's `Violations:` line, at any `fail-on` level, so they leave out what the `baseline` accepts, and so do the annotations. An audit that was not selected or exited 2 leaves its counts empty, not `0`, and `violations-total` is empty when no audit finished.
 
 The job summary holds a table of the counts and results, then the reports of this run, at most 900,000 bytes in all. A report that does not fit is cut, and the summary names the full file.
 
@@ -552,11 +562,11 @@ Written by runtime-ux-audit next to `ux-report.md`. It validates against [`plugi
 | `timestamp` | ISO 8601 date-time |
 | `mode` | `{ dynamic, areas, engine }`; `engine` is `{ name, version, device, cpuThrottle }` under `--dynamic`, else `null` |
 | `budgets` | `{ minTapPx, minTapPxSource, inpBudgetMs, lcpBudgetMs, clsBudget, zIndexMax, longScriptMs, motionDurationsMs }`; `minTapPxSource` is `default` or `brand`, `motionDurationsMs` maps token names to ms or is `null` |
-| `summary` | `{ pass, failOn, rules, instances, byArea }`: `failOn` is the least serious severity that makes `pass` false; `rules` and `instances` count failed rules and their instances per severity; `byArea` has the same counts plus `instances` for each audited area |
+| `summary` | `{ pass, failOn, baselined?, rules, instances, byArea }`: `failOn` is the least serious severity that makes `pass` false; `baselined`, only with `--baseline`, counts the findings it left out, which no other count includes; `rules` and `instances` count failed rules and their instances per severity; `byArea` has the same counts plus `instances` for each audited area |
 | `metrics` | `{ inpP75Ms, inp, bfcache, highlights }`. `inpP75Ms` is the lab INP estimate under `--dynamic`, else `null`. `inp` is `{ estimateMs, p75InteractionMs, maxMs, count, belowThreshold, worst }` or `null`. `bfcache` is `{ restored, reasons }` or `null`. `highlights` maps area to headline label to count. |
 | `violations` | Failed rules: `{ ruleId, severity, area, confidence, methods, description, helpUrl, nodes, nodesTruncated? }` |
 | `incomplete` | "Needs review" entries, same shape; they never fail the audit |
-| `rules` | Every rule in the audited areas: `{ id, area, severity, status, reason?, suppressed? }`, `status` one of `failed`, `passed`, `notApplicable`, `skipped`, `incomplete`, `error` |
+| `rules` | Every rule in the audited areas: `{ id, area, severity, status, reason?, suppressed?, baselined? }`, `status` one of `failed`, `passed`, `notApplicable`, `skipped`, `incomplete`, `error` |
 | `resources` | What was read: `{ kind, url, status, reason? }`; `kind` is `document`, `stylesheet`, `script`, `module`, `manifest`, `image` or `speculation-rules`; `status` is `parsed`, `skipped`, `failed`, `parse-error` or `too-large` |
 | `errors` | `{ phase, ruleId?, message }` with `phase` `collect`, `rule` or `dynamic` |
 
@@ -564,7 +574,34 @@ A node is `{ selector, snippet, location, message?, confidence?, data? }`: `snip
 
 Versioning: because the schema rejects unknown keys, any change to the format, including a new field, changes `schemaVersion`. An additive change raises the minor part; a removal or type change waits for atelier 2.0 and `"2.0"`. Check the major part before reading a file, not the whole string.
 
-The atelier releases before `summary.failOn` wrote `"1.0"`, and the schema still accepts those files. `"1.1"` adds that field and allows two counts that nothing writes yet, `summary.baselined` and `rules[].baselined`.
+The atelier releases before `summary.failOn` wrote `"1.0"`, and the schema still accepts those files. `"1.1"` adds that field and, for a run with `--baseline`, `summary.baselined` and `rules[].baselined`.
+
+## Audit baseline
+
+A baseline lists the findings a site already has, so that both audits fail only on new ones. [Getting started](getting-started.md#turn-the-gate-on-for-an-existing-site) shows how to set one up in CI.
+
+`--update-baseline` writes what the run finds on its page to the file and exits 0 whatever that is. It writes to the `--baseline` path or, without one, to `.atelier/audit-baseline.json`. The report of that run leaves nothing out, and stdout has `Baseline written to: <path>` after the counts. When the audit cannot run, it exits 2 and the file stays as it was.
+
+`--baseline <file>` leaves the known findings out of the counts, the report sections and the exit code. The report says how many it left out, for which page, and lists the known ones that are gone under "Fixed since baseline" (at most 20, then a count). stdout ends with `Baseline: N known findings left out, N fixed`. A file that is missing, malformed or written by a newer atelier ends the audit with exit code 2 before the page is opened (`BASELINE_INVALID`).
+
+A run cannot always tell whether a known finding is still there. Its rule did not run, for example because of `--area`, `--ignore` or `--tags`, or had nothing to measure. Only `--dynamic` finds it, and the run was without. Or it is in a script or a stylesheet that could not be read. Such a finding counts as not checked, not as fixed. The report and stdout give the number, as in `Baseline: 2 known findings left out, 1 fixed, 1 not checked`. An update keeps it in the file and adds a line such as `Baseline: 1 known finding kept, not checked`.
+
+One file serves both audits and every page of a site. It is JSON with `schemaVersion` `"1"` and two lists, `a11y` and `ux`. An update replaces only the entries of its own audit and page, and it keeps what it could not check. An entry is `{ page, rule, selector, count, dynamic? }`:
+
+- `page`: for a local file, its path from the folder of the baseline file, such as `../dist/index.html`. For an http(s) page, its path without the host, so a file recorded on localhost also fits a preview address. Because of that, keep one file per site. The query and the fragment of a URL are part of the name: `/pricing#faq` is another page than `/pricing`, and a secret in the query would end up in the file.
+- `selector`: where the finding is, without what changes from one build to the next: positions such as `:nth-of-type(2)`, and the query and the hash of a script or stylesheet name, so `index-BxK3f9aQ.js` is `index-*.js`. The end of a name counts as a hash when it comes after a hyphen, dot or underscore, is 8 characters long, or longer when all of them are hex digits, and has a number or an inner capital in it. `.chunk`, `.min` or `.bundle` can follow it. For the accessibility audit, `selector` is the path of the element and its id, or else its first two classes.
+- `count`: how many findings share that page, rule and selector. In the order of the report, that many are known and the rest are new.
+- `dynamic`, only when it is not 0: how many of these findings a run without `--dynamic` does not find.
+
+Things to know:
+
+- Record the file with the same target and options as the run that checks it. A local file and the same page on a server have different names, and `--dynamic`, `--exclude`, `--tags`, `--brand` and others change what is found. Known findings in a part that a new `--exclude` leaves out are listed as fixed.
+- Commit the file, and review a change to it like code: each added entry is a finding that the gate accepts. Findings of every severity go in. "Needs review" findings do not, and they never fail an audit.
+- When a known finding is fixed and a new one of the same rule appears in the same place, the count stays equal and the audit passes. When a place has known and new findings, the report can name a known one in place of the new one. Scripts whose names differ only in what looks like a hash, such as `widget-mainMenu.js` and `widget-section2.js`, are the same place.
+- A fixed finding that comes back is still known until `--update-baseline` has taken it out of the file.
+- A finding in a stylesheet does not say which one. So while a same-origin stylesheet cannot be read, no known finding of a rule that reads CSS counts as fixed. A script that cannot be read only holds back the findings in it and in the modules it may import, and those of a few rules that look at several scripts together. What only `--dynamic` shows is judged by the page as Chromium loaded it, also when a script did not load. When you know that a finding which is not checked is gone, delete its entry from the file.
+- A known INP estimate or long script stays known when it gets slower.
+- An id or class that differs from build to build makes a known finding look new, and so does a script whose name is only a hash, as in Nuxt's `_nuxt/` and SvelteKit's `chunks/` folders. The audit then fails; it does not pass by mistake.
 
 ## Error codes
 
@@ -572,6 +609,7 @@ The atelier releases before `summary.failOn` wrote `"1.0"`, and the schema still
 |---|---|---|
 | `BRAND_NOT_FOUND` | brand-memory, and skills that load brand.json | No `.atelier/brand.json` in the project root |
 | `BRAND_INVALID` | brand-memory; runtime-ux-audit (`UxAuditError`) | Malformed JSON or a schema failure; brand-memory sets `err.errors`, runtime-ux-audit sets `err.path` |
+| `BASELINE_INVALID` | accessibility-design-audit; runtime-ux-audit (`UxAuditError`) | The [baseline](#audit-baseline) file is missing, malformed, or written by a newer version |
 | `BRAND_UNREADABLE` | brand-memory | The path cannot be read (a directory, no permission) |
 | `BRAND_UNWRITABLE` | brand-memory | brand.json cannot be written |
 | `BRAND_EXISTS` | brand-memory `initBrand` | The file exists and `overwrite` is `false` |

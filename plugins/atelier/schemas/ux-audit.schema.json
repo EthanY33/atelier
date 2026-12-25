@@ -125,7 +125,7 @@
         "status": { "enum": ["failed", "passed", "notApplicable", "skipped", "incomplete", "error"] },
         "reason": { "type": "string" },
         "suppressed": { "type": "integer", "minimum": 0 },
-        "baselined": { "type": "integer", "minimum": 0, "description": "New in 1.1 and not written yet: instances left out because a baseline lists them." }
+        "baselined": { "type": "integer", "minimum": 0, "description": "New in 1.1, only with --baseline: instances left out because the baseline lists them." }
       }
     },
     "resource": {
@@ -166,7 +166,7 @@
       "properties": {
         "pass": { "type": "boolean" },
         "failOn": { "enum": ["critical", "serious", "moderate", "minor", "none"], "description": "New in 1.1: the least serious severity that makes pass false." },
-        "baselined": { "type": "integer", "minimum": 0, "description": "New in 1.1 and not written yet: instances left out because a baseline lists them." },
+        "baselined": { "type": "integer", "minimum": 0, "description": "New in 1.1, only with --baseline: instances left out because the baseline lists them." },
         "rules": { "$ref": "#/$defs/severityCounts" },
         "instances": { "$ref": "#/$defs/severityCounts" },
         "byArea": {

@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { DEFAULT_BASELINE, baselineLine, baselinedText, fixedSection, openBaseline, withoutPositions } from '../../lib/baseline.mjs';
 import { isMain } from '../../lib/cli.mjs';
 import { DEFAULT_FAIL_ON, FAIL_ON_LEVELS, describeFailOn, passes } from '../../lib/gate.mjs';
 import { PreflightError, formatError, launchChromium } from '../../lib/preflight.mjs';
@@ -225,9 +226,15 @@ async function openPage(page, target, { timeoutMs, settleTimeoutMs, waitFor, all
   }
 }
 
-/** Run axe on the open page, without the rules in `ignore` and the elements that match `exclude`. */
-async function runAxe(AxeBuilder, page, { tags, ignore, exclude }) {
-  const builder = new AxeBuilder({ page }).withTags(tags);
+/**
+ * Run axe on the open page, without the rules in `ignore` and the elements that match `exclude`.
+ * With `ancestry`, each element also has its full path, which a baseline needs.
+ */
+async function runAxe(AxeBuilder, page, { tags, ignore, exclude, ancestry }) {
+  const builder = new AxeBuilder({ page });
+  // First, because options() replaces what the other calls set.
+  if (ancestry) builder.options({ ancestry: true });
+  builder.withTags(tags);
   if (ignore.length > 0) builder.disableRules(ignore);
   for (const selector of exclude) {
     const valid = await page.evaluate((s) => {
@@ -305,6 +312,43 @@ export function formatTarget(target) {
   return { selector: parts.join(FRAME_JOIN), where };
 }
 
+/**
+ * What a baseline calls an element: its path without positions, then its own id, or else its first
+ * two classes. Not node.target, which axe picks to fit the whole page, so that one more image
+ * anywhere can change it.
+ */
+function baselineSelector({ ancestry, html }) {
+  // One attribute after the other, so that text inside a value is never taken for one.
+  const attribute = /\s+([^\s=>]+)="([^"]*)"/y;
+  attribute.lastIndex = /^<[^\s>]*/.exec(html)?.[0].length ?? 0;
+  let own = '';
+  for (let m = attribute.exec(html); m; m = attribute.exec(html)) {
+    const [, name, value] = m;
+    if (name === 'id' && value) {
+      own = `#${value}`;
+      break;
+    }
+    if (name === 'class') own = value.split(/\s+/).filter(Boolean).slice(0, 2).map((c) => `.${c}`).join('');
+  }
+  return withoutPositions(formatTarget(ancestry).selector) + own;
+}
+
+/**
+ * The violations that a baseline does not know. One that it knows in part keeps the other elements,
+ * and its impact is worked out again from them.
+ * @param {Array} violations - from an axe run with a baseline, whose elements have their `ancestry`
+ * @param {NonNullable<ReturnType<typeof openBaseline>>} baseline
+ * @returns {Array}
+ */
+export function newViolations(violations, baseline) {
+  return violations.flatMap((v) => {
+    const nodes = v.nodes.filter((n) => !baseline.isKnown(v.id, baselineSelector(n)));
+    if (nodes.length === v.nodes.length) return [v];
+    if (nodes.length === 0) return [];
+    return [{ ...v, nodes, impact: IMPACTS.find((i) => nodes.some((n) => n.impact === i)) ?? null }];
+  });
+}
+
 function helpLink(url) {
   return typeof url === 'string' && /^https:\/\/[^\s<>]+$/.test(url) ? `<${url}>` : mdCodeSpan(url ?? '');
 }
@@ -317,10 +361,11 @@ function capitalize(s) {
  * Render the markdown report.
  * @param {{ url: string, finalUrl?: string, timestamp: string, violations: ReturnType<typeof groupByImpact>,
  *   tags?: string[], axeVersion?: string, incompleteCount?: number,
- *   failOn?: string, ignore?: string[], exclude?: string[] }} info
+ *   failOn?: string, ignore?: string[], exclude?: string[],
+ *   baseline?: { page: string, leftOut: number, notChecked?: number, update?: boolean } }} info
  * @returns {string}
  */
-export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags = DEFAULT_TAGS, axeVersion, incompleteCount = 0, failOn = DEFAULT_FAIL_ON, ignore = [], exclude = [] }) {
+export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags = DEFAULT_TAGS, axeVersion, incompleteCount = 0, failOn = DEFAULT_FAIL_ON, ignore = [], exclude = [], baseline }) {
   const counts = IMPACTS.map((i) => `${i} ${violations[i].length}`).join(', ');
   const lines = ['# Accessibility audit', '', `- **URL:** ${mdCodeSpan(url)}`];
   if (finalUrl && finalUrl !== url) lines.push(`- **Final URL:** ${mdCodeSpan(finalUrl)}`);
@@ -335,10 +380,12 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
   if (failOn !== DEFAULT_FAIL_ON) lines.push(`- **Fails on:** ${mdText(describeFailOn(failOn))}`);
   if (ignore.length > 0) lines.push(`- **Ignored rules:** ${ignore.map(mdCodeSpan).join(', ')}`);
   if (exclude.length > 0) lines.push(`- **Excluded:** ${exclude.map(mdCodeSpan).join(', ')}`);
+  const baselined = baseline ? baselinedText(baseline) : '';
+  if (baselined) lines.push(`- **Baselined:** ${baselined} (page ${mdCodeSpan(baseline.page)})`);
   lines.push('');
 
   if (violations.all.length === 0) {
-    lines.push('No violations found.', '');
+    lines.push(baseline && !baseline.update ? 'No new violations found.' : 'No violations found.', '');
     return lines.join('\n');
   }
 
@@ -395,6 +442,10 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
  * @param {string[]|string} [opts.ignore] - axe rule ids to skip. Unknown ids throw.
  * @param {string[]|string} [opts.exclude] - CSS selectors of elements to leave out, with everything
  *   inside them. They match in the page itself, not inside its frames and shadow roots.
+ * @param {string} [opts.baseline] - A baseline file. The findings in it are left out of `violations`
+ *   and the report, so only new ones count. A file that cannot be used throws BASELINE_INVALID.
+ * @param {boolean} [opts.updateBaseline=false] - Write the findings of this run to `baseline`
+ *   (default: DEFAULT_BASELINE) and leave nothing out.
  * @param {number} [opts.timeoutMs=30000] - Navigation, load event and waitFor timeout.
  * @param {number} [opts.settleTimeoutMs=10000] - Max wait for network idle and fonts (best effort).
  * @param {number} [opts.analyzeTimeoutMs=60000] - Max time for the axe run.
@@ -405,7 +456,10 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
  *   file, up to five, then one saying that more were blocked (default: printed to stderr).
  * @param {import('playwright').Browser} [opts.browser] - Browser to reuse; left open.
  * @returns {Promise<{ violations: { critical: Array, serious: Array, moderate: Array, minor: Array, all: Array },
- *   pass: boolean, reportPath: string, rawPath: string, url: string, tags: string[] }>}
+ *   pass: boolean, reportPath: string, rawPath: string, url: string, tags: string[],
+ *   baselined?: number, fixed?: Array<{ rule: string, selector: string, count: number }>, notChecked?: number }>}
+ *   `baselined` and `fixed` only with `baseline`: how many findings were left out, and the known ones that
+ *   are gone. `notChecked` also with `updateBaseline`: how many known findings this run could not look for.
  */
 export async function auditPage(opts = {}) {
   const { url, outDir, waitFor, allowHttpError = false, root, onWarning, browser: sharedBrowser } = opts;
@@ -423,6 +477,9 @@ export async function auditPage(opts = {}) {
   if (!FAIL_ON_LEVELS.includes(failOn)) throw new TypeError(`auditPage: failOn must be one of ${FAIL_ON_LEVELS.join(', ')}`);
   const exclude = [opts.exclude ?? []].flat();
   if (exclude.some((s) => typeof s !== 'string')) throw new TypeError('auditPage: exclude must be a CSS selector or an array of them');
+  if (opts.baseline != null && (typeof opts.baseline !== 'string' || opts.baseline.trim() === '')) {
+    throw new TypeError('auditPage: baseline must be a non-empty string (the path of a file)');
+  }
   const warn = onWarning ?? ((message) => process.stderr.write(`atelier: warning: ${message}\n`));
   const timeoutMs = positiveMs(opts.timeoutMs, DEFAULTS.timeoutMs, 'timeoutMs');
   const settleTimeoutMs = positiveMs(opts.settleTimeoutMs, DEFAULTS.settleTimeoutMs, 'settleTimeoutMs');
@@ -432,6 +489,7 @@ export async function auditPage(opts = {}) {
   const tags = normalizeTags(opts.tags);
   const AxeBuilder = await loadAxeBuilder();
   const ignore = normalizeIgnore(opts.ignore);
+  const baseline = openBaseline('a11y', { url, baseline: opts.baseline ?? undefined, updateBaseline: Boolean(opts.updateBaseline) });
 
   const browser = sharedBrowser ?? (await launchChromium());
   let context;
@@ -445,7 +503,7 @@ export async function auditPage(opts = {}) {
     await openPage(page, target, { timeoutMs, settleTimeoutMs, waitFor, allowHttpError: Boolean(allowHttpError) });
     finalUrl = page.url();
     result = await withTimeout(
-      runAxe(AxeBuilder, page, { tags, ignore, exclude }),
+      runAxe(AxeBuilder, page, { tags, ignore, exclude, ancestry: baseline !== null }),
       analyzeTimeoutMs,
       () => new AuditError(
         `axe did not finish within ${analyzeTimeoutMs} ms on ${target} (the page may be blocking its main thread)`,
@@ -463,8 +521,18 @@ export async function auditPage(opts = {}) {
     throw new AuditError(`axe ran no rules for tags ${tags.join(', ')}${ignore.length > 0 ? ' without the ignored ones' : ''}; nothing was checked`, { code: 'NO_RULES' });
   }
 
-  const violations = groupByImpact(result.violations);
-  const markdown = buildMarkdownReport({
+  if (baseline) {
+    // A rule that threw is in `incomplete`, with its error: nobody knows what it would have found.
+    for (const rule of [result.passes, result.violations, result.incomplete, result.inapplicable].flat()) {
+      if (!rule.error) baseline.ruleRan(rule.id);
+    }
+    for (const rule of result.incomplete) for (const node of rule.nodes) baseline.needsReview(rule.id, baselineSelector(node));
+  }
+  const violations = groupByImpact(baseline ? newViolations(result.violations, baseline) : result.violations);
+  // An update leaves nothing out, and what is fixed leaves the file.
+  const gate = baseline !== null && !baseline.update;
+  const fixed = gate ? baseline.fixed() : [];
+  let markdown = buildMarkdownReport({
     url: target,
     finalUrl,
     timestamp: new Date().toISOString(),
@@ -473,16 +541,24 @@ export async function auditPage(opts = {}) {
     failOn,
     ignore,
     exclude,
+    baseline: baseline ?? undefined,
     axeVersion: result.testEngine?.version,
     incompleteCount: result.incomplete.length,
   });
+  if (fixed.length > 0) markdown += `\n${fixedSection(fixed, mdCodeSpan)}`;
 
   mkdirSync(outDir, { recursive: true });
   const reportPath = join(outDir, 'a11y-report.md');
   const rawPath = join(outDir, 'a11y-raw.json');
   writeFileSync(reportPath, markdown, 'utf8');
   writeFileSync(rawPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
-  return { violations, pass: passes(violations.all.map((v) => v.impact), failOn), reportPath, rawPath, url: target, tags };
+  if (baseline?.update) baseline.save();
+  const pass = passes(violations.all.map((v) => v.impact), failOn);
+  return {
+    violations, pass, reportPath, rawPath, url: target, tags,
+    ...(gate ? { baselined: baseline.leftOut, fixed } : {}),
+    ...(baseline ? { notChecked: baseline.notChecked } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -507,6 +583,10 @@ Options:
   --ignore <rule-id>        skip an axe rule such as color-contrast; repeatable
   --exclude <selector>      leave out what matches this CSS selector, with
                             everything inside it; repeatable
+  --baseline <file>         leave out the known findings this file lists, so
+                            that only new ones count
+  --update-baseline         write the findings of this run to the --baseline file
+                            (default: ${DEFAULT_BASELINE}) and exit 0
   --wait-for <selector>     wait until this CSS selector is in the DOM
   --timeout <ms>            navigation, load event and wait-for timeout
                             (default: ${DEFAULTS.timeoutMs})
@@ -528,6 +608,8 @@ const CLI_OPTIONS = {
   'fail-on': { type: 'string' },
   ignore: { type: 'string', multiple: true },
   exclude: { type: 'string', multiple: true },
+  baseline: { type: 'string' },
+  'update-baseline': { type: 'boolean' },
   'wait-for': { type: 'string' },
   timeout: { type: 'string' },
   'settle-timeout': { type: 'string' },
@@ -580,6 +662,8 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
     failOn: values['fail-on'],
     ignore: values.ignore,
     exclude: values.exclude,
+    baseline: values.baseline,
+    updateBaseline: values['update-baseline'],
     onWarning: (message) => stderr.write(`atelier: warning: ${message}\n`),
   };
   for (const [flag, key] of MS_FLAGS) {
@@ -599,12 +683,14 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
   }
   if (opts.waitFor !== undefined && opts.waitFor.trim() === '') return usageError('--wait-for needs a CSS selector');
   if (opts.root !== undefined && opts.root.trim() === '') return usageError('--root needs a directory');
+  if (opts.baseline !== undefined && opts.baseline.trim() === '') return usageError('--baseline needs a file');
 
   try {
-    const { violations, pass, reportPath } = await auditPage(opts);
+    const { violations, pass, reportPath, baselined, fixed, notChecked } = await auditPage(opts);
     stdout.write(`Report written to: ${reportPath}\n`);
     stdout.write(`Violations: ${IMPACTS.map((i) => `${i} ${violations[i].length}`).join(', ')}\n`);
-    return pass ? 0 : 1;
+    stdout.write(baselineLine(opts, { baselined, fixed, notChecked }));
+    return pass || opts.updateBaseline ? 0 : 1;
   } catch (err) {
     stderr.write(`${formatError(err)}\n`);
     return 2;

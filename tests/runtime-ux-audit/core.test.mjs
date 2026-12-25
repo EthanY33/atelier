@@ -99,8 +99,8 @@ describe('registry', () => {
 
   it('validateRule reports every broken field', () => {
     expect(validateRule(null)).toEqual(['rule must be an object']);
-    const problems = validateRule({ id: 'x', area: 'nope', severity: 'bad', confidence: 'x', methods: ['sql'], phase: 'later', requires: ['ftp'], description: '', helpUrl: 'http://x', check: 1 });
-    expect(problems.length).toBe(10);
+    const problems = validateRule({ id: 'x', area: 'nope', severity: 'bad', confidence: 'x', methods: ['sql'], phase: 'later', requires: ['ftp'], needsAllScripts: false, description: '', helpUrl: 'http://x', check: 1 });
+    expect(problems.length).toBe(11);
   });
 });
 

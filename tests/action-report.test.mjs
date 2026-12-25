@@ -95,6 +95,33 @@ describe('count outputs', () => {
   });
 });
 
+describe('a baseline', () => {
+  const element = (tag, impact) => ({ impact, target: [tag], ancestry: [`html > ${tag}`], html: `<${tag}>` });
+  const rule = (id, impact, ...nodes) => ({ ...axeRule(id, impact), nodes });
+
+  it('takes the accessibility findings it accepts out of the counts and annotations, as it did for the exit code', () => {
+    writeReport('a11y', {
+      violations: [
+        rule('image-alt', 'critical', element('img', 'critical'), element('svg', 'serious')),
+        rule('html-has-lang', 'serious', element('html', 'serious')),
+      ],
+    }, '# Accessibility audit\n');
+    writeReport('ux', uxRaw({ moderate: 2 }), '# Runtime UX audit\n');
+    const baseline = join(tmp, 'known.json');
+    const known = (id, tag) => ({ page: 'page.html', rule: id, selector: `html > ${tag}`, count: 1 });
+    writeFileSync(baseline, JSON.stringify({ schemaVersion: '1', a11y: [known('html-has-lang', 'html'), known('image-alt', 'img')], ux: [] }));
+    const env = { TARGET: join(tmp, 'page.html'), A11Y_CODE: '1', UX_CODE: '0', GITHUB_WORKSPACE: undefined };
+
+    const r = report({ ...env, BASELINE: baseline });
+    expect(r.stderr).toBe('');
+    expect(r.outputs).toEqual({ 'a11y-critical': '0', 'a11y-serious': '1', 'ux-critical': '0', 'ux-serious': '0', 'violations-total': '3' });
+    expect(r.stdout).toBe('::error title=image-alt::Help for image-alt (image-alt, serious, 1 instance). First: svg. Help: https://dequeuniversity.com/rules/axe/4.13/image-alt\n');
+    expect(report(env).outputs).toMatchObject({ 'a11y-critical': '1', 'a11y-serious': '1', 'violations-total': '4' });
+    // It accepts them on that page only.
+    expect(report({ ...env, BASELINE: baseline, TARGET: join(tmp, 'other.html') }).outputs).toMatchObject({ 'violations-total': '4' });
+  });
+});
+
 describe('an audit without a report of its own', () => {
   it('that could not run gets empty outputs and a row, and its old report is left out', () => {
     writeReport('a11y', { violations: [axeRule('image-alt', 'critical')] }, '# Old report\n');

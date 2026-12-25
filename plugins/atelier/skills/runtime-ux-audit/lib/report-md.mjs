@@ -7,6 +7,7 @@
  * or with Markdown and HTML metacharacters escaped. A page cannot add
  * headings, links, images or HTML to the report.
  */
+import { baselinedText, fixedSection } from '../../../lib/baseline.mjs';
 import { DEFAULT_FAIL_ON, describeFailOn, failingSeverities } from '../../../lib/gate.mjs';
 import { AREAS } from './options.mjs';
 import { SEVERITIES } from './runner.mjs';
@@ -148,12 +149,14 @@ export function buildMarkdownReport(result) {
   const totalRules = SEVERITIES.reduce((n, s) => n + summary.rules[s], 0);
   const totalInstances = SEVERITIES.reduce((n, s) => n + summary.instances[s], 0);
   const missing = missingInputs(result.resources);
+  const baselined = result.baseline ? baselinedText(result.baseline) : '';
 
   lines.push('# Runtime UX audit', '');
   lines.push(`URL: ${inline(result.url)}`);
   lines.push(`Timestamp: ${result.timestamp}`);
   lines.push(`Mode: ${modeLine(result)}`);
   lines.push(`Total violations: ${plural(totalRules, 'rule')}, ${plural(totalInstances, 'instance')} (${SEVERITIES.map((s) => `${s}: ${summary.rules[s]}`).join(', ')})`);
+  if (baselined) lines.push(`Baselined: ${baselined} (page ${inline(result.baseline.page)})`);
   lines.push(passLine(summary));
   if (missing.length) lines.push(`Not read: ${missing.join('; ')}. Problems in such files are not reported. See Coverage.`);
   lines.push('');
@@ -172,7 +175,7 @@ export function buildMarkdownReport(result) {
     lines.push(`## ${i + 1}. ${AREA_TITLES[area]}`, '');
     const inArea = run.violations.filter((v) => v.area === area);
     if (!inArea.length) {
-      lines.push('No violations.', '');
+      lines.push(result.baseline && !result.baseline.update ? 'No new violations.' : 'No violations.', '');
       return;
     }
     for (const sev of SEVERITIES) {
@@ -196,6 +199,8 @@ export function buildMarkdownReport(result) {
       lines.push('');
     }
   }
+
+  if (result.baseline?.fixed.length) lines.push(fixedSection(result.baseline.fixed, code));
 
   const statuses = run.rules;
   const count = (pred) => statuses.filter(pred).length;

@@ -19,7 +19,7 @@ JS API (the module path goes in as an argument and through `pathToFileURL`, so t
 node --input-type=module -e "const { pathToFileURL } = await import('node:url'); const m = await import(pathToFileURL(process.argv[1]).href); const r = await m.auditRuntimeUx({ url: 'dist/index.html', outDir: 'ux-report' }); console.log(r.pass, r.summary.rules, r.metrics.inpP75Ms);" "${CLAUDE_SKILL_DIR}/index.mjs"
 ```
 
-`auditRuntimeUx(opts)` resolves to `{ violations: { critical, serious, moderate, minor, all }, incomplete, metrics, summary, pass, raw, markdown, reportPath, rawPath }`. It throws a `UxAuditError` (`code`, `hint`) when the audit cannot run. Also exported: `main(argv)` (the CLI; returns the exit code), `RULES`, `UxAuditError`.
+`auditRuntimeUx(opts)` resolves to `{ violations: { critical, serious, moderate, minor, all }, incomplete, metrics, summary, pass, raw, markdown, reportPath, rawPath }`, with `baseline` also `fixed` (known findings that are gone), and with `baseline` or `updateBaseline` also `notChecked` (how many known findings the run could not look for). It throws a `UxAuditError` (`code`, `hint`) when the audit cannot run. Also exported: `main(argv)` (the CLI; returns the exit code), `RULES`, `UxAuditError`.
 
 ## Options
 
@@ -33,18 +33,22 @@ node --input-type=module -e "const { pathToFileURL } = await import('node:url');
 | `--area <name>` (repeat or comma list) | `areas: [...]` | `transitions,inp,panels,mobile` |
 | `--ignore <rule-id>` (repeat) | `ignore: [...]` | none; short or full ids |
 | `--fail-on <level>` | `failOn` | `serious`: critical and serious findings fail the audit; or `critical`, `moderate`, `minor`, `none` (only report) |
+| `--baseline <file>` | `baseline` | none; leaves out the known findings that the file lists, so that only new ones count |
+| `--update-baseline` | `updateBaseline: true` | off; writes the findings of this run to the `--baseline` file, by default `.atelier/audit-baseline.json`, and exits 0 |
 | `--allow-origin <origin>` (repeat) | `allowOrigins: [...]` | none; other origins are skipped (and blocked for a local page under `--dynamic`) |
 | `--timeout <ms>` / `--max-bytes <n>` | `limits: { timeoutMs, maxBytes }` | 10000 / 2 MiB per request (network only); all requests together get 30 s, or 3x the timeout if longer |
 | `--timestamp <iso>` | `timestamp` | now; set it for reproducible reports |
 | | `write: false` | returns the reports without writing files (paths are null) |
 
-`--ignore` and `--fail-on` change what the gate lets through. Use them only when the user asks, never to make a failing page pass.
+`--ignore`, `--fail-on` and `--baseline` change what the gate lets through. Use them only when the user asks, never to make a failing page pass. Use `--update-baseline` only when the user asks for it: it accepts everything the page has now.
+
+One baseline file holds both audits and every page of a site. Record it with the same target and options as the run that checks it. It knows a finding by its page, its rule and its selector, without line numbers and positions such as `:nth-of-type(2)`. If a known one is fixed and a new one of the same rule appears at the same selector, the audit passes. A known finding that the run could not look for, for example in a script that did not load or one that only `--dynamic` finds, counts as not checked, not as fixed, and an update keeps it.
 
 ## Output
 
-- `ux-report.md`: URL, timestamp, mode, totals, pass line (it names a `--fail-on` level that is not the default) and, when a same-origin file was not read, a `Not read:` line; a table per area (failed rules per severity plus headline counts, and `INP est.` under `--dynamic`); findings by area and severity with 5 instances per rule; `Needs review`; `Coverage` (resources read or skipped, rule statuses, suppressed count).
+- `ux-report.md`: URL, timestamp, mode, totals, pass line (it names a `--fail-on` level that is not the default) and, when a same-origin file was not read, a `Not read:` line; with `--baseline`, how many known findings were left out or not checked and, under `Fixed since baseline`, known ones that are gone; a table per area (failed rules per severity plus headline counts, and `INP est.` under `--dynamic`); findings by area and severity with 5 instances per rule; `Needs review`; `Coverage` (resources read or skipped, rule statuses, suppressed count).
 - `ux-raw.json`: validates against the plugin's `schemas/ux-audit.schema.json`. Up to 50 nodes per rule, each `{ selector, snippet, location, message?, confidence?, data? }`; per-rule statuses; `metrics.inpP75Ms` (a lab estimate under `--dynamic`, else null).
-- stdout: `Report written to: <path>`, `Violations: critical N, serious N, moderate N, minor N`, and `INP est.: N ms (budget M ms)` under `--dynamic`.
+- stdout: `Report written to: <path>`, `Violations: critical N, serious N, moderate N, minor N`, `INP est.: N ms (budget M ms)` under `--dynamic`, and one or two lines about the baseline when a baseline flag is given.
 - stderr: one `atelier: warning: ...` line with counts when a same-origin stylesheet or script could not be loaded or parsed, for example a 404, a timeout, the 64 file cap, a file outside `--root` or a syntax error. Problems in such files are not reported, so a pass does not cover them. `Coverage` names them with the reason (up to 20 skipped and 20 failed; `resources` in `ux-raw.json` has all). The exit code does not change.
 - Same inputs and timestamp give byte-identical files.
 
@@ -54,9 +58,9 @@ node --input-type=module -e "const { pathToFileURL } = await import('node:url');
 
 ## Exit codes
 
-- `0`: no critical or serious violations, by default, or none at the `--fail-on` level or worse.
+- `0`: no critical or serious violations, by default, or none at the `--fail-on` level or worse. With `--update-baseline`, whatever was found.
 - `1`: at least one.
-- `2`: usage error, or the audit could not run (input not found, document fetch failed or redirected to a private address, HTML nested more than 512 elements deep, invalid brand.json, Playwright or Chromium missing under `--dynamic`, dynamic pass failure). stderr has `atelier: <message>` and a `Fix:` line.
+- `2`: usage error, or the audit could not run (input not found, document fetch failed or redirected to a private address, HTML nested more than 512 elements deep, invalid brand.json, missing or invalid baseline file, Playwright or Chromium missing under `--dynamic`, dynamic pass failure). stderr has `atelier: <message>` and a `Fix:` line.
 
 ## Rules
 

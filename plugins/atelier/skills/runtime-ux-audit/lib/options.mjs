@@ -4,6 +4,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { DEFAULT_BASELINE } from '../../../lib/baseline.mjs';
 import { DEFAULT_FAIL_ON, FAIL_ON_LEVELS } from '../../../lib/gate.mjs';
 import { UxAuditError } from './errors.mjs';
 import { normalizeOrigin } from './url.mjs';
@@ -103,6 +104,9 @@ export function normalizeOptions(opts) {
   if (opts.dynamicImpl !== undefined && typeof opts.dynamicImpl !== 'function') throw usage('dynamicImpl must be a function.');
   if (opts.outDir !== undefined && (typeof opts.outDir !== 'string' || !opts.outDir.trim())) throw usage('outDir must be a non-empty string.');
   if (opts.root !== undefined && opts.root !== null && typeof opts.root !== 'string') throw usage('root must be a string.');
+  const baseline = opts.baseline ?? undefined;
+  if (baseline !== undefined && (typeof baseline !== 'string' || !baseline.trim())) throw usage('baseline must be the path of a file.');
+  if (opts.updateBaseline === true && opts.write === false) throw usage('updateBaseline writes a file, so it cannot be combined with write: false.');
 
   return {
     url: url.trim(),
@@ -113,6 +117,8 @@ export function normalizeOptions(opts) {
     areas,
     ignore,
     failOn,
+    baseline,
+    updateBaseline: opts.updateBaseline === true,
     allowOrigins,
     timestamp: opts.timestamp === undefined || opts.timestamp === null ? null : normalizeTimestamp(opts.timestamp),
     write: opts.write !== false,
@@ -146,6 +152,10 @@ Options:
   --ignore <rule-id>        skip a rule, short or full id; repeatable
   --fail-on <level>         exit 1 on a finding this serious or worse: critical,
                             serious, moderate, minor or none (default: serious)
+  --baseline <file>         leave out the known findings this file lists, so
+                            that only new ones count
+  --update-baseline         write the findings of this run to the --baseline file
+                            (default: ${DEFAULT_BASELINE}) and exit 0
   --allow-origin <origin>   also fetch subresources from this origin; repeatable
                             (under --dynamic, a local page may reach only
                             these origins besides the loopback server)
@@ -181,6 +191,8 @@ export function parseCliArgs(argv, { cwd = process.cwd() } = {}) {
         area: { type: 'string', multiple: true },
         ignore: { type: 'string', multiple: true },
         'fail-on': { type: 'string' },
+        baseline: { type: 'string' },
+        'update-baseline': { type: 'boolean' },
         'allow-origin': { type: 'string', multiple: true },
         timeout: { type: 'string' },
         'max-bytes': { type: 'string' },
@@ -222,6 +234,8 @@ export function parseCliArgs(argv, { cwd = process.cwd() } = {}) {
       areas,
       ignore: values.ignore ?? [],
       failOn: values['fail-on'],
+      baseline: values.baseline,
+      updateBaseline: values['update-baseline'],
       allowOrigins: values['allow-origin'] ?? [],
       timestamp: values.timestamp,
       limits,

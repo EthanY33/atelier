@@ -300,6 +300,7 @@ describe('argument parsing', () => {
     expect(parseCliArgs(['x.html']).options).toMatchObject({ outDir: 'ux-report', dynamic: false, areas: undefined, limits: {} });
     expect(parseCliArgs(['x.html', '--brand', 'b.json']).options.brand).toBe('b.json');
     expect(parseCliArgs(['x.html', '--fail-on', 'minor']).options.failOn).toBe('minor');
+    expect(parseCliArgs(['x.html', '--baseline', 'b.json', '--update-baseline']).options).toMatchObject({ baseline: 'b.json', updateBaseline: true });
     expect(parseCliArgs(['-h'])).toEqual({ help: true });
   });
 });

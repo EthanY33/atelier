@@ -86,7 +86,7 @@ plugins/atelier/skills/<name>/
 - `formatError()` for CLI error output, and `PreflightError` with a `code` and `fix` for a missing prerequisite. Load heavy dependencies lazily so `--help` works on a broken install.
 - brand-memory's `loadBrand()` to read brand.json. Never parse it yourself and never write it.
 
-Also: write only inside the output path you were given; escape brand and page values for the context they land in (HTML text and attributes, CSS, JavaScript string literals through `JSON.stringify`, Markdown); make no network requests beyond the page the user asked for; add no telemetry.
+Also: write only inside the output path you were given (an audit's `--update-baseline` is the one exception); escape brand and page values for the context they land in (HTML text and attributes, CSS, JavaScript string literals through `JSON.stringify`, Markdown); make no network requests beyond the page the user asked for; add no telemetry.
 
 ### Checklist
 
@@ -106,7 +106,8 @@ Rules live in `plugins/atelier/skills/runtime-ux-audit/rules/<area>/`, one expor
 | `area` | `transitions`, `inp`, `panels` or `mobile` |
 | `severity` | `critical`, `serious`, `moderate` or `minor`. Only the first two fail the audit by default, so keep heuristic rules at moderate or below. |
 | `confidence` | `high`, `medium` or `low` |
-| `methods` | Non-empty array of `html`, `css`, `js`, `dom`, `trace`, `headers` |
+| `methods` | Non-empty array of `html`, `css`, `js`, `dom`, `trace`, `headers`. Name `css` when the rule reads stylesheets: while one cannot be read, the [baseline](api.md#audit-baseline) then does not call its findings fixed. |
+| `needsAllScripts` | `true` when a finding depends on more scripts than the one it names, for example a library in one file and its use in another; otherwise leave it out. While a script cannot be read, the baseline then does not call the findings of the rule fixed. |
 | `phase` | `static`, or `dynamic` for rules that need `--dynamic` facts |
 | `requires` | `['http']` for rules that only apply to http(s) inputs; otherwise leave it out |
 | `description` | One sentence, ASCII, under 200 characters |

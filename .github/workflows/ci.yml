@@ -194,6 +194,42 @@ jobs:
           out: leg-fail-on-none
           annotations: 'false'
 
+      - name: Record the failing page's findings in a baseline
+        if: matrix.caller-node == '24'
+        run: node plugins/atelier/bin/atelier a11y bad-fixture/bad.html --out leg-record --baseline bad-fixture/baseline.json --update-baseline
+
+      # The same page and audit again. It has to pass, because every finding is known.
+      - name: Action on the failing page with its baseline
+        id: leg-baseline
+        if: matrix.caller-node == '24'
+        uses: ./
+        with:
+          target: bad-fixture/bad.html
+          audits: a11y
+          baseline: bad-fixture/baseline.json
+          out: leg-baseline
+
+      - name: The known findings did not count
+        if: matrix.caller-node == '24'
+        env:
+          CODE: ${{ steps.leg-baseline.outputs.exit-code }}
+          TOTAL: ${{ steps.leg-baseline.outputs.violations-total }}
+        run: |
+          test "$CODE" = 0
+          test "$TOTAL" = 0
+          grep -F 'known findings left out (page `bad.html`)' leg-baseline/a11y/a11y-report.md
+
+      # A baseline that is not there must not pass for an empty one.
+      - name: Action with a missing baseline
+        id: leg-no-baseline
+        if: matrix.caller-node == '24'
+        continue-on-error: true
+        uses: ./
+        with:
+          target: plugins/atelier/examples/page.html
+          baseline: no-such-baseline.json
+          out: leg-no-baseline
+
       - name: Action with an unknown audit name
         id: leg-bogus
         if: matrix.caller-node == '24'
@@ -248,11 +284,13 @@ jobs:
           BOGUS: ${{ steps.leg-bogus.outcome }}
           MISSING: ${{ steps.leg-missing.outcome }}
           EMPTY: ${{ steps.leg-empty.outcome }}
+          NO_BASELINE: ${{ steps.leg-no-baseline.outcome }}
         run: |
           test "$BAD_PAGE" = failure
           test "$BOGUS" = failure
           test "$MISSING" = failure
           test "$EMPTY" = failure
+          test "$NO_BASELINE" = failure
           node -e "const r=JSON.parse(require('fs').readFileSync('leg-dynamic/ux/ux-raw.json','utf8'));process.exit(r.mode?.dynamic === true && r.budgets?.inpBudgetMs === 500 ? 0 : 1)"
 
       # GitHub must hand the outputs to the caller even though the action failed.
@@ -262,9 +300,11 @@ jobs:
           BAD_PAGE: ${{ toJSON(steps.leg-bad-page.outputs) }}
           BOGUS_CODE: ${{ steps.leg-bogus.outputs.exit-code }}
           MISSING_CODE: ${{ steps.leg-missing.outputs.exit-code }}
+          NO_BASELINE_CODE: ${{ steps.leg-no-baseline.outputs.exit-code }}
         run: |
           test "$BOGUS_CODE" = 2
           test "$MISSING_CODE" = 2
+          test "$NO_BASELINE_CODE" = 2
           node -e "
             const outputs = JSON.parse(process.env.BAD_PAGE);
             const { violations } = JSON.parse(require('fs').readFileSync('leg-bad-page/a11y/a11y-raw.json', 'utf8'));

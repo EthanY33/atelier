@@ -24,6 +24,9 @@ inputs:
   fail-on:
     description: Fail on findings this serious or worse. One of critical, serious, moderate, minor, or none to only report them. Default is serious. An audit that could not run always fails.
     default: ''
+  baseline:
+    description: Path to a baseline file that the CLI wrote with --update-baseline. Both audits leave out the known findings in it, so only new ones count. A file that is missing or cannot be read fails the job.
+    default: ''
   a11y-ignore:
     description: axe rule ids for the accessibility audit to skip, separated by commas or newlines.
     default: ''
@@ -105,6 +108,7 @@ runs:
         BRAND: ${{ inputs.brand }}
         ROOT: ${{ inputs.root }}
         FAIL_ON: ${{ inputs.fail-on }}
+        BASELINE: ${{ inputs.baseline }}
         A11Y_IGNORE: ${{ inputs.a11y-ignore }}
         A11Y_EXCLUDE: ${{ inputs.a11y-exclude }}
         UX_IGNORE: ${{ inputs.ux-ignore }}
@@ -139,6 +143,7 @@ runs:
               args=("$TARGET" --out "$OUT/a11y")
               [ -n "$ROOT" ] && args+=(--root "$ROOT")
               [ -n "$FAIL_ON" ] && args+=("--fail-on=$FAIL_ON")
+              [ -n "$BASELINE" ] && args+=("--baseline=$BASELINE")
               add_each --ignore "$(printf '%s' "$A11Y_IGNORE" | tr ',' '\n')"
               add_each --exclude "$A11Y_EXCLUDE"
               a11y_code=0
@@ -151,6 +156,7 @@ runs:
               [ -n "$BRAND" ] && args+=(--brand "$BRAND")
               [ -n "$ROOT" ] && args+=(--root "$ROOT")
               [ -n "$FAIL_ON" ] && args+=("--fail-on=$FAIL_ON")
+              [ -n "$BASELINE" ] && args+=("--baseline=$BASELINE")
               add_each --ignore "$(printf '%s' "$UX_IGNORE" | tr ',' '\n')"
               ux_code=0
               node "$cli" ux "${args[@]}" || ux_code=$?

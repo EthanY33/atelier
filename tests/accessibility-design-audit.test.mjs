@@ -12,8 +12,10 @@ import {
   formatTarget,
   groupByImpact,
   mdCodeSpan,
+  newViolations,
   runCli,
 } from '../plugins/atelier/skills/accessibility-design-audit/index.mjs';
+import { openBaseline } from '../plugins/atelier/lib/baseline.mjs';
 import { launchChromium } from '../plugins/atelier/lib/preflight.mjs';
 import {
   BAD_HTML,
@@ -430,6 +432,7 @@ describe('auditPage failOn, ignore and exclude', () => {
     const plain = await audit();
     expect(plain.pass).toBe(false);
     expect(plain.options).not.toHaveProperty('rules');
+    expect(plain.options).not.toHaveProperty('ancestry');
     expect(plain.report).not.toMatch(HEADER_LINES);
     const one = await audit({ ignore: ['image-alt', ' image-alt ', ''] });
     expect(one.violations.all.map((v) => v.id)).toEqual(['html-has-lang']);
@@ -518,6 +521,188 @@ describe('auditPage failOn, ignore and exclude', () => {
     expect(invalid).toMatchObject({ code: 2, out: '' });
     expect(invalid.err).toMatch(/^atelier: [^\n]*"\[\["[^\n]*\n$/);
     expect((await run(join(tmp, 'gone.html'), '--fail-on', 'none')).code).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Known findings: baseline and updateBaseline
+// ---------------------------------------------------------------------------
+
+describe('auditPage with a baseline', () => {
+  /** A folder with `html` as its index.html and a baseline file next to it. */
+  function site(html) {
+    const dir = mkdtempSync(join(tmp, 'baseline-'));
+    const page = join(dir, 'index.html');
+    const baseline = join(dir, 'audit-baseline.json');
+    const write = (text) => writeFileSync(page, text, 'utf8');
+    write(html);
+    const audit = (opts) => auditPage({ url: page, outDir: outDir('baseline'), baseline, browser, ...opts });
+    return { page, baseline, write, audit, record: (opts) => audit({ updateBaseline: true, ...opts }), entries: () => JSON.parse(readFileSync(baseline, 'utf8')).a11y };
+  }
+  const targets = (violations) => violations.all.flatMap((v) => v.nodes.map((n) => `${v.id} ${formatTarget(n.target).selector}`));
+
+  it('the CLI records a page and exits 0, then fails only on a new violation', async () => {
+    const { page, baseline, write, entries } = site(BAD_HTML);
+    const run = async (...argv) => {
+      const io = captureIo();
+      const dir = outDir('baseline-cli');
+      const code = await runCli([page, '--out', dir, '--baseline', baseline, ...argv], io);
+      expect(io.err).toBe('');
+      const [report, raw] = ['a11y-report.md', 'a11y-raw.json'].map((name) => readFileSync(join(dir, name), 'utf8'));
+      return { code, lines: io.out.split('\n').slice(1, -1), report, raw: JSON.parse(raw).violations.map((v) => [v.id, v.nodes.length]) };
+    };
+    // The run that records shows everything.
+    const recorded = await run('--update-baseline');
+    expect(recorded.code).toBe(0);
+    expect(recorded.lines).toEqual(['Violations: critical 1, serious 1, moderate 0, minor 0', `Baseline written to: ${baseline}`]);
+    expect(recorded.report).toContain('## Critical Violations (1)');
+    expect(recorded.report).not.toContain('Baselined');
+    expect(entries()).toEqual([
+      { page: 'index.html', rule: 'html-has-lang', selector: 'html', count: 1 },
+      { page: 'index.html', rule: 'image-alt', selector: 'html > body > main > img', count: 1 },
+    ]);
+
+    const same = await run();
+    expect(same.code).toBe(0);
+    expect(same.lines).toEqual(['Violations: critical 0, serious 0, moderate 0, minor 0', 'Baseline: 2 known findings left out, 0 fixed']);
+    expect(same.report).toContain('- **Baselined:** 2 known findings left out (page `index.html`)\n');
+    expect(same.report).toContain('No new violations found.');
+    expect(same.raw).toEqual([['html-has-lang', 1], ['image-alt', 1]]);
+
+    write(BAD_HTML.replace('<img src="photo.png">', '<img src="photo.png">\n    <img src="second.png">'));
+    const worse = await run();
+    expect(worse.code).toBe(1);
+    expect(worse.lines).toEqual(['Violations: critical 1, serious 0, moderate 0, minor 0', 'Baseline: 2 known findings left out, 0 fixed']);
+    expect(selectorLines(worse.report)).toEqual(['`img[src$="second.png"]`']);
+    expect(worse.report).not.toContain('### html-has-lang');
+    expect(worse.raw).toEqual([['html-has-lang', 1], ['image-alt', 2]]);
+  });
+
+  it('knows an element in a shadow root or a frame again, and by its id or classes after it moved', async () => {
+    const nested = site(NESTED_HTML);
+    await nested.record();
+    expect(nested.entries().map((e) => e.selector)).toEqual([
+      'html > body > main > div >>> img',
+      'html > body > main > iframe >>frame>> html > body > img#x',
+    ]);
+    nested.write(NESTED_HTML.replace('<h1>', '<div>New</div><h1>'));
+    const res = await nested.audit();
+    expect(res).toMatchObject({ pass: true, baselined: 2, fixed: [] });
+    expect(res.violations.all).toEqual([]);
+
+    const cards = (...images) => CLEAN_HTML.replace('</main>', `${images.map((attrs) => `<img src="a.png" ${attrs}>`).join('')}</main>`);
+    // Neither data-id nor the text in data-note is the id of the element.
+    const logo = 'data-id="7" data-note="a class=&quot;no&quot; id=&quot;no&quot;" id="logo"';
+    const styled = site(cards(logo, 'class="card  wide tall"'));
+    await styled.record();
+    expect(styled.entries().map((e) => e.selector)).toEqual(['html > body > main > img#logo', 'html > body > main > img.card.wide']);
+    styled.write(cards('class="new"', 'class="card wide"', logo));
+    expect(targets((await styled.audit()).violations)).toEqual(['image-alt .new']);
+  });
+
+  it('lists what is fixed, but not what the run did not check', async () => {
+    const twoImages = BAD_HTML.replace('</main>', '<img src="other.png"></main>');
+    const { page, baseline, write, audit, record, entries } = site(twoImages);
+    await record();
+    const all = entries();
+    // axe gives up on image-alt when the page breaks what the rule reads, and names only the first image.
+    const broken = twoImages.replace('</main>', `</main><script>
+      for (const name of ['getAttribute', 'hasAttribute']) {
+        const real = Element.prototype[name];
+        document.querySelector('img')[name] = function (attr) { if (attr === 'alt') throw new Error('boom'); return real.call(this, attr); };
+      }
+    </script>`);
+    write(broken);
+    const threw = await audit();
+    expect(JSON.parse(readFileSync(threw.rawPath, 'utf8')).incomplete.find((r) => r.id === 'image-alt')).toHaveProperty('error');
+    // The first image is up for review, so only the second one was not checked.
+    expect(threw).toMatchObject({ baselined: 1, fixed: [], notChecked: 1 });
+    expect(await record()).toMatchObject({ notChecked: 1 });
+    expect(entries()).toEqual(all);
+
+    write(BAD_HTML.replace('photo.png"', 'photo.png" alt="A photo"'));
+    const fixed = [{ rule: 'image-alt', selector: 'html > body > main > img', count: 2 }];
+    const res = await audit();
+    expect(res).toMatchObject({ pass: true, baselined: 1, fixed, notChecked: 0 });
+    expect(readFileSync(res.reportPath, 'utf8')).toMatch(/\nNo new violations found\.\n\n## Fixed since baseline\n\n[^\n]+\n\n- `image-alt`: `html > body > main > img` \(2 findings\)\n$/);
+    // Neither run checks image-alt.
+    const ignored = await audit({ ignore: 'image-alt' });
+    expect(ignored).toMatchObject({ fixed: [], notChecked: 2 });
+    expect(readFileSync(ignored.reportPath, 'utf8')).toContain('- **Baselined:** 1 known finding left out, 2 not checked (page `index.html`)\n');
+    const io = captureIo();
+    expect(await runCli([page, outDir('kept'), '--baseline', baseline, '--update-baseline', '--ignore', 'image-alt'], io)).toBe(0);
+    expect(io.out).toMatch(/\nBaseline written to: .+\nBaseline: 2 known findings kept, not checked\n$/);
+    const kept = await record({ tags: 'cat.language' });
+    expect(readFileSync(kept.reportPath, 'utf8')).toContain('- **Baselined:** 2 known findings kept, not checked (page `index.html`)\n');
+    expect(entries()).toEqual(all);
+    await record();
+    expect(entries()).toEqual(all.slice(0, 1));
+  });
+
+  it('keeps a known finding that now needs review, but takes in none', async () => {
+    const text = (style) => CLEAN_HTML.replace('</main>', `<p style="color:#bbb;${style}">Pale</p></main>`);
+    const { baseline, write, audit, record, entries } = site(text(''));
+    const known = [{ page: 'index.html', rule: 'color-contrast', selector: 'html > body > main > p', count: 1 }];
+    await record();
+    expect(entries()).toEqual(known);
+    // axe cannot tell the contrast on a gradient.
+    write(text('background-image:linear-gradient(#fff,#eee)'));
+    const res = await audit();
+    expect(JSON.parse(readFileSync(res.rawPath, 'utf8')).incomplete.map((r) => r.id)).toContain('color-contrast');
+    expect(res).toMatchObject({ pass: true, baselined: 0, fixed: [] });
+    await record();
+    expect(entries()).toEqual(known);
+    rmSync(baseline);
+    await record();
+    expect(entries()).toEqual([]);
+  });
+
+  it('names a served page by its path, and leaves the entries of the other audit alone', async () => {
+    const { baseline, audit, record, entries } = site(CLEAN_HTML);
+    const ux = [{ page: '/late', rule: 'atelier/runtime-ux/no-unload-handler', selector: 'script[src="a.js"]', count: 1 }];
+    writeFileSync(baseline, JSON.stringify({ schemaVersion: '1', a11y: [], ux }));
+    await record({ url: server.url('/late') });
+    expect(new Set(entries().map((e) => `${e.page} ${e.rule}`))).toEqual(new Set(['/late color-contrast']));
+    const text = readFileSync(baseline, 'utf8');
+    expect(JSON.parse(text).ux).toEqual(ux);
+    await record({ url: server.url('/late') });
+    expect(readFileSync(baseline, 'utf8')).toBe(text);
+    expect(await audit({ url: server.url('/late') })).toMatchObject({ pass: true, baselined: entries().length });
+  });
+
+  it('works the impact out again from the elements that are left', () => {
+    const { page, baseline } = site(CLEAN_HTML);
+    writeFileSync(baseline, JSON.stringify({ schemaVersion: '1', a11y: [{ page: 'index.html', rule: 'r', selector: 'html > img', count: 1 }], ux: [] }));
+    const node = (impact, tag) => ({ impact, target: [tag], ancestry: [`html > ${tag}:nth-child(3)`], html: `<${tag}>` });
+    const left = (...nodes) => newViolations([{ id: 'r', impact: 'critical', help: 'Help', nodes }], openBaseline('a11y', { url: page, baseline }));
+    const [known, serious, unrated] = [node('critical', 'img'), node('serious', 'a'), node(null, 'b')];
+    expect(left(known)).toEqual([]);
+    expect(left(known, unrated, serious)).toEqual([{ id: 'r', impact: 'serious', help: 'Help', nodes: [unrated, serious] }]);
+    expect(left(unrated, known)).toEqual([{ id: 'r', impact: null, help: 'Help', nodes: [unrated] }]);
+    expect(left(known, node('critical', 'img'), serious)).toMatchObject([{ impact: 'critical', nodes: [{}, {}] }]);
+  });
+
+  it('that cannot be used stops the audit before a browser starts, and a failed audit writes none', async () => {
+    const { page, baseline } = site(BAD_HTML);
+    const run = async (...argv) => {
+      const io = captureIo();
+      const dir = outDir('baseline-bad');
+      const code = await runCli([page, dir, '--baseline', baseline, ...argv], io);
+      expect(existsSync(dir)).toBe(false);
+      return { code, ...io };
+    };
+    for (const [content, message] of [[null, 'file not found'], ['{', 'is not valid JSON'], ['{ "schemaVersion": "2", "a11y": [], "ux": [] }', 'schemaVersion "2"']]) {
+      if (content) writeFileSync(baseline, content);
+      const { code, out, err } = await run();
+      expect({ code, out }).toEqual({ code: 2, out: '' });
+      expect(err).toMatch(/^atelier: [^\n]+\n {2}Fix: [^\n]+\n$/);
+      expect(err).toContain(message);
+    }
+    for (const bad of [5, '', ' ']) await expect(auditPage({ url: page, outDir: outDir('x'), baseline: bad })).rejects.toThrow(/^auditPage: baseline must be /);
+    rmSync(baseline);
+    rmSync(page);
+    expect((await run('--update-baseline')).code).toBe(2);
+    expect(existsSync(baseline)).toBe(false);
   });
 });
 
@@ -682,6 +867,7 @@ describe('runCli', () => {
       [['a.html', '--settle-timeout', '1.5'], /--settle-timeout must be/],
       [['a.html', '--tags', ' , '], /--tags needs at least one tag/],
       [['a.html', '--wait-for', ' '], /--wait-for needs a CSS selector/],
+      [['a.html', '--baseline', ' '], /--baseline needs a file/],
     ];
     for (const [argv, re] of cases) {
       const io = captureIo();

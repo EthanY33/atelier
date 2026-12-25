@@ -9,6 +9,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { baselineLine, openBaseline } from '../../lib/baseline.mjs';
 import { isMain } from '../../lib/cli.mjs';
 import { formatError, PreflightError } from '../../lib/preflight.mjs';
 import { collect, normalizeText } from './lib/collect.mjs';
@@ -84,12 +85,20 @@ async function runDynamic(options, collected, budgets) {
   }
 }
 
+function readBaseline(options) {
+  try {
+    return openBaseline('ux', options);
+  } catch (err) {
+    throw fromPreflight(err);
+  }
+}
+
 /**
  * Audit a page.
  * @param {{
  *   url: string, outDir?: string, dynamic?: boolean, brand?: string|object|null, root?: string,
  *   areas?: Array<'transitions'|'inp'|'panels'|'mobile'>, ignore?: string[],
- *   failOn?: 'critical'|'serious'|'moderate'|'minor'|'none', allowOrigins?: string[],
+ *   failOn?: 'critical'|'serious'|'moderate'|'minor'|'none', baseline?: string, updateBaseline?: boolean, allowOrigins?: string[],
  *   timestamp?: string, write?: boolean, limits?: object, dynamicLimits?: object,
  *   rules?: object[], fetchImpl?: typeof fetch, dynamicImpl?: (input: object) => Promise<object>
  * }} opts - rules, fetchImpl and dynamicImpl are test hooks (dynamicImpl replaces
@@ -97,6 +106,7 @@ async function runDynamic(options, collected, budgets) {
  */
 export async function auditRuntimeUx(opts) {
   const options = normalizeOptions(opts);
+  const baseline = readBaseline(options);
   const brand = loadBrand(options.brand, { cwd: options.cwd });
   const budgets = resolveBudgets(brand);
   const collected = await collect(options.url, {
@@ -122,9 +132,11 @@ export async function auditRuntimeUx(opts) {
   }
 
   const ctx = buildContext(collected, { options, budgets, brand, dynamic: facts, rendered });
-  const run = runRules(ctx, options.rules ?? RULES, { ignore: options.ignore });
+  const run = runRules(ctx, options.rules ?? RULES, { ignore: options.ignore, baseline });
   const highlights = computeHighlights(run.violations, budgets, options.areas);
   const metrics = buildMetrics(facts, highlights);
+  // An update leaves nothing out, and what is fixed leaves the file.
+  const gate = baseline !== null && !baseline.update;
   const errors = [
     ...run.errors,
     ...renderedErrors,
@@ -148,7 +160,8 @@ export async function auditRuntimeUx(opts) {
     resources: ctx.resources,
     errors,
     metrics,
-    summary: summarize(run, options.areas, options.failOn),
+    summary: summarize(run, options.areas, options.failOn, gate ? baseline.leftOut : undefined),
+    baseline: baseline && { page: baseline.page, update: baseline.update, leftOut: baseline.leftOut, notChecked: baseline.notChecked, fixed: gate ? baseline.fixed() : [] },
   };
   const raw = buildRaw(result);
   const markdown = buildMarkdownReport(result);
@@ -163,6 +176,7 @@ export async function auditRuntimeUx(opts) {
     writeFileSync(reportPath, markdown, 'utf8');
     writeFileSync(rawPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
   }
+  if (options.updateBaseline) baseline.save();
 
   const bySeverity = (s) => raw.violations.filter((v) => v.severity === s);
   return {
@@ -175,6 +189,8 @@ export async function auditRuntimeUx(opts) {
     markdown,
     reportPath,
     rawPath,
+    ...(gate ? { fixed: result.baseline.fixed } : {}),
+    ...(baseline ? { notChecked: baseline.notChecked } : {}),
   };
 }
 
@@ -206,9 +222,10 @@ export async function main(argv = process.argv.slice(2)) {
       const shown = est !== null ? `${est} ms` : inp?.belowThreshold ? '< 16 ms' : 'n/a';
       process.stdout.write(`INP est.: ${shown} (budget ${budget} ms)\n`);
     }
+    process.stdout.write(baselineLine(parsed.options, { baselined: res.summary.baselined, fixed: res.fixed, notChecked: res.notChecked }));
     const missing = missingInputs(res.raw.resources);
     if (missing.length) process.stderr.write(`atelier: warning: ${missing.join('; ')}. Problems in such files are not reported. See Coverage in ${res.reportPath}.\n`);
-    return res.pass ? 0 : 1;
+    return res.pass || parsed.options.updateBaseline ? 0 : 1;
   } catch (err) {
     if (err instanceof UxAuditError && err.code === 'USAGE') {
       process.stderr.write(`${formatError(err)}\n\n${USAGE}\n`);

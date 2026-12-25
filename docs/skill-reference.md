@@ -9,9 +9,9 @@ Each skill lives in `plugins/atelier/skills/<name>/`: `SKILL.md` is what Claude 
 | `og-card-generator` | `og` | brand.json; a `pages.json` manifest or `--title`, `--subtitle`, `--slug`; optional font files and logo (`--mark`) | one 1200x630 `<slug>.png` per page (default `og-cards/`) | playwright, sharp; Chromium |
 | `responsive-image-pipeline` | `images` | image files, `file://` URLs or folders | AVIF and WebP per width, a JPEG or PNG fallback, `<name>-lqip.txt`, `<name>.cache`, a `<picture>` snippet on stdout | sharp |
 | `brand-asset-pipeline` | `assets` | an SVG mark (or PNG, JPEG, WebP); brand.json with `--root` | favicons, app icons, social covers, Steam capsules (PNG) | sharp |
-| `accessibility-design-audit` | `a11y` | a URL or HTML file | `a11y-report.md`, `a11y-raw.json` (default `a11y-report/`); exit 1 on critical or serious by default | playwright, @axe-core/playwright; Chromium |
+| `accessibility-design-audit` | `a11y` | a URL or HTML file | `a11y-report.md`, `a11y-raw.json` (default `a11y-report/`); with `--update-baseline` also `.atelier/audit-baseline.json`; exit 1 on critical or serious by default | playwright, @axe-core/playwright; Chromium |
 | `html-to-video` | `video` | a URL or HTML file; duration, fps, size; optional audio file | MP4 (H.264) or WebM (VP9), optional `<name>-poster.jpg` | playwright; Chromium, ffmpeg |
-| `runtime-ux-audit` | `ux` | a URL or HTML file; brand.json budgets when present | `ux-report.md`, `ux-raw.json` (default `ux-report/`); exit 1 on critical or serious by default | parse5, postcss, acorn, acorn-walk; playwright and Chromium only with `--dynamic` |
+| `runtime-ux-audit` | `ux` | a URL or HTML file; brand.json budgets when present | `ux-report.md`, `ux-raw.json` (default `ux-report/`); with `--update-baseline` also `.atelier/audit-baseline.json`; exit 1 on critical or serious by default | parse5, postcss, acorn, acorn-walk; playwright and Chromium only with `--dynamic` |
 
 Dependencies are npm packages from `plugins/atelier/package.json`, installed with the plugin. Chromium is Playwright's build, installed once with the command `atelier doctor` prints. ffmpeg must be on PATH.
 

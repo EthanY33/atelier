@@ -56,7 +56,7 @@ function deepFreeze(value, seen = new WeakSet()) {
 export function buildContext(collected, { options, budgets, brand = null, dynamic = null, rendered = null }) {
   const { html, urls } = collected;
   const css = buildCssModel(collected.sheets, { complete: collected.cssComplete });
-  const js = buildJsModel(collected.scripts, { complete: collected.jsComplete });
+  const js = buildJsModel(collected.scripts, { complete: collected.jsComplete, unread: collected.unreadScripts });
   const docDisplay = collected.page.displayUrl;
   const headers = collected.page.headers ?? {};
   const csp = parseCsp(collected.page.kind === 'http' ? headers['content-security-policy'] : null, collected.cspMetas ?? []);

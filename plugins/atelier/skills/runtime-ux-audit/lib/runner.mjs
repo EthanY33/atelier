@@ -3,8 +3,9 @@
  * incomplete entries and per-rule statuses. Deterministic: rules run in id
  * order and every sort uses code-unit comparison.
  */
+import { stableSelector } from '../../../lib/baseline.mjs';
 import { ORDER_RUNTIME, isNodeRef } from './context.mjs';
-import { AREAS } from './options.mjs';
+import { AREAS, toFullRuleId } from './options.mjs';
 import { createSuppressor } from './suppress.mjs';
 
 export const SEVERITIES = Object.freeze(['critical', 'serious', 'moderate', 'minor']);
@@ -31,6 +32,7 @@ export function validateRule(rule) {
   if (!Array.isArray(rule.methods) || rule.methods.length === 0 || rule.methods.some((m) => !METHODS.includes(m))) p.push(`methods must be a non-empty array of ${METHODS.join(', ')}`);
   if (rule.phase !== 'static' && rule.phase !== 'dynamic') p.push("phase must be 'static' or 'dynamic'");
   if (rule.requires !== undefined && (!Array.isArray(rule.requires) || rule.requires.some((r) => r !== 'http'))) p.push("requires must be ['http'] when present");
+  if (rule.needsAllScripts !== undefined && rule.needsAllScripts !== true) p.push('needsAllScripts must be true when present');
   if (typeof rule.description !== 'string' || !rule.description.trim()) p.push('description is required');
   if (typeof rule.helpUrl !== 'string' || !/^https:\/\//.test(rule.helpUrl)) p.push('helpUrl must be an https URL');
   if (typeof rule.check !== 'function') p.push('check must be a function');
@@ -80,7 +82,7 @@ function compareNodes(a, b) {
     || cmp(a.selector, b.selector) || cmp(a.message ?? '', b.message ?? '') || cmp(a.location, b.location) || cmp(a.snippet, b.snippet);
 }
 
-function dedupeSortCap(nodes) {
+function dedupeSort(nodes) {
   const seen = new Set();
   const unique = [];
   for (const n of nodes) {
@@ -89,11 +91,42 @@ function dedupeSortCap(nodes) {
     seen.add(key);
     unique.push(n);
   }
-  unique.sort(compareNodes);
-  return { nodes: unique.slice(0, MAX_NODES), total: unique.length };
+  return unique.sort(compareNodes);
 }
 
-function entryFor(rule, nodes, total) {
+const INP_ESTIMATE = toFullRuleId('inp-estimate-over-budget');
+
+/** What the baseline calls the place of a finding. The INP estimate names whichever interaction was slowest in that run. */
+const baselineSelector = (ruleId, node) => (ruleId === INP_ESTIMATE ? '' : stableSelector(node.selector));
+
+/**
+ * A test for whether a known finding can be in a file that this run did not read, so that nobody
+ * knows if it is gone. A finding in a script names the script. One in a stylesheet names no file.
+ * @returns {(rule: object, selector: string) => boolean} the selector as the baseline has it
+ */
+function unreadTest({ css, js }) {
+  const unread = new Set(js.unread.map(stableSelector));
+  const read = new Set(js.scripts.filter((s) => s.ast).map((s) => stableSelector(s.selector)));
+  return (rule, selector) => (rule.methods.includes('css') && !css.complete)
+    || (rule.needsAllScripts === true && !js.complete)
+    || unread.has(selector)
+    // A module that is not on the page can hang below a script that was not read.
+    || (!js.complete && selector.startsWith('import("') && !read.has(selector));
+}
+
+/** The findings of a rule as sorted nodes, without the suppressed ones. `review` has those that need review. */
+function toNodes(rule, findings, isSuppressed) {
+  const nodes = [];
+  const review = [];
+  let suppressed = 0;
+  findings.forEach((f, seq) => {
+    if (isSuppressed(rule.id, f.node)) { suppressed++; return; }
+    (f.incomplete === true ? review : nodes).push(toNode(f, rule, seq));
+  });
+  return { nodes: dedupeSort(nodes), review: dedupeSort(review), suppressed };
+}
+
+function entryFor(rule, nodes) {
   const e = {
     ruleId: rule.id,
     severity: rule.severity,
@@ -102,9 +135,9 @@ function entryFor(rule, nodes, total) {
     methods: [...rule.methods],
     description: rule.description,
     helpUrl: rule.helpUrl,
-    nodes,
+    nodes: nodes.slice(0, MAX_NODES),
   };
-  if (total > nodes.length) e.nodesTruncated = total - nodes.length;
+  if (nodes.length > MAX_NODES) e.nodesTruncated = nodes.length - MAX_NODES;
   return e;
 }
 
@@ -124,15 +157,45 @@ function invoke(rule, ctx) {
   return { findings: out };
 }
 
+/** The findings of a rule, or none when it throws or does not apply. */
+function findingsOrNone(rule, ctx) {
+  try {
+    return invoke(rule, ctx).findings ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** What is left of a list when each item of another one is taken out once. */
+function without(list, others) {
+  const counts = new Map();
+  for (const item of others) counts.set(item, (counts.get(item) ?? 0) + 1);
+  return list.filter((item) => {
+    const n = counts.get(item) ?? 0;
+    if (n > 0) counts.set(item, n - 1);
+    return n === 0;
+  });
+}
+
 /**
  * Run rules against a context.
  * @param {object} ctx
  * @param {object[]} rules
- * @param {{ ignore?: string[] }} [opts] - full rule ids to skip
+ * @param {{ ignore?: string[], baseline?: ReturnType<typeof import('../../../lib/baseline.mjs').openBaseline> }} [opts] -
+ *   ignore: full rule ids to skip; baseline: leaves the findings it knows out of everything returned
  * @returns {{ violations: object[], incomplete: object[], rules: object[], errors: object[], suppressed: number }}
  */
 export function runRules(ctx, rules, opts = {}) {
   const ignore = new Set(opts.ignore ?? []);
+  const baseline = opts.baseline ?? null;
+  const isUnread = baseline && unreadTest(ctx);
+  // Static rules use the rendered DOM and the sweep when they are there. Without them, nobody knows
+  // whether a finding that only they show is gone.
+  const sawRendered = ctx.rendered !== null && ctx.dynamic?.sweep !== null;
+  // To tell an update which findings these are: the page as a run without --dynamic has it.
+  const staticCtx = baseline?.update && ctx.dynamic !== null
+    ? Object.freeze({ ...ctx, options: Object.freeze({ ...ctx.options, dynamic: false }), dynamic: null, rendered: null })
+    : null;
   const isSuppressed = createSuppressor(ctx);
   const areas = ctx.options.areas;
   const violations = [];
@@ -161,6 +224,10 @@ export function runRules(ctx, rules, opts = {}) {
     if (rule.phase === 'dynamic' && ctx.dynamic === null) { statuses.push({ ...status, status: 'skipped', reason: 'dynamic-only' }); continue; }
     if (rule.requires?.includes('http') && ctx.page.kind !== 'http') { statuses.push({ ...status, status: 'notApplicable', reason: 'requires-http' }); continue; }
 
+    const place = (node) => baselineSelector(id, node);
+    // How many known findings of a baseline entry this run could not have seen.
+    const unseen = (e) => (isUnread(rule, e.selector) ? e.known : sawRendered ? 0 : e.dynamic);
+    let ranWhole = true;
     let result;
     try {
       result = invoke(rule, ctx);
@@ -186,28 +253,32 @@ export function runRules(ctx, rules, opts = {}) {
         if (notApplicable !== null && r2.notApplicable === undefined) notApplicable = null;
       } catch (err) {
         errors.push({ phase: 'rule', ruleId: id, message: `rendered re-run: ${err instanceof Error ? err.message : String(err)}` });
+        ranWhole = false;
       }
     }
     if (notApplicable !== null && findings.length === 0) {
+      // A static rule says so when the page no longer has what it looks at. The others also do when a
+      // probe or a brand value is missing, and then nobody knows whether a finding is gone.
+      if (ranWhole && rule.phase === 'static' && !rule.brand) baseline?.ruleRan(id, unseen);
       statuses.push({ ...status, status: 'notApplicable', reason: notApplicable });
       continue;
     }
 
-    let suppressed = 0;
-    const vNodes = [];
-    const iNodes = [];
-    findings.forEach((f, seq) => {
-      if (isSuppressed(id, f.node)) { suppressed++; return; }
-      (f.incomplete === true ? iNodes : vNodes).push(toNode(f, rule, seq));
-    });
+    const { nodes: all, review, suppressed } = toNodes(rule, findings, isSuppressed);
     suppressedTotal += suppressed;
-    const v = dedupeSortCap(vNodes);
-    const inc = dedupeSortCap(iNodes);
-    if (v.total) violations.push(entryFor(rule, v.nodes, v.total));
-    if (inc.total) incomplete.push(entryFor(rule, inc.nodes, inc.total));
-    const final = v.total ? 'failed' : inc.total ? 'incomplete' : 'passed';
+    const fresh = baseline ? all.filter((n) => !baseline.isKnown(id, place(n))) : all;
+    for (const n of review) baseline?.needsReview(id, place(n));
+    if (ranWhole) baseline?.ruleRan(id, unseen);
+    if (staticCtx && rule.phase === 'static') {
+      const plain = toNodes(rule, findingsOrNone(rule, staticCtx), isSuppressed);
+      for (const selector of without(all.map(place), [...plain.nodes, ...plain.review].map(place))) baseline.onlyDynamic(id, selector);
+    }
+    if (fresh.length) violations.push(entryFor(rule, fresh));
+    if (review.length) incomplete.push(entryFor(rule, review));
+    const final = fresh.length ? 'failed' : review.length ? 'incomplete' : 'passed';
     const entry = { ...status, status: final };
     if (suppressed) entry.suppressed = suppressed;
+    if (fresh.length < all.length) entry.baselined = all.length - fresh.length;
     statuses.push(entry);
   }
 

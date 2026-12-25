@@ -169,6 +169,7 @@ describe('local resource graph', () => {
       ['module', 'dyn.js', 'parsed', null],
     ]);
     expect(c.jsComplete).toBe(false);
+    expect(c.unreadScripts).toEqual(['import("m6.js")']);
     const selectors = c.scripts.map((s) => s.selector);
     expect(selectors).toContain('import("m1.js")');
     expect(selectors).toContain('script:inline(2)');
@@ -214,6 +215,7 @@ describe('local resource graph', () => {
     ]);
     expect(ctx.css.complete).toBe(false);
     expect(ctx.js.complete).toBe(false);
+    expect(ctx.js.unread).toEqual(['script[src="broken.js"]']);
     expect(ctx.css.sheets[0].error).toEqual({ reason: 'Unclosed block', line: 1, column: 1 });
     const bad = await contextFor({ 'index.html': '<link rel="manifest" href="m.json"><link rel="manifest" href="second.json">', 'm.json': '{nope' });
     expect(bad.manifest).toEqual({ displayPath: 'm.json', json: null, error: 'invalid-json' });

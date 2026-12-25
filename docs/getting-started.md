@@ -135,7 +135,7 @@ node "$ATELIER" a11y dist/index.html
 node "$ATELIER" ux dist/index.html
 ```
 
-Run `node "$ATELIER" <alias> --help` for any skill's options, and `node "$ATELIER" --help` for the list. Every command exits `0` on success and `2` when it could not run; the two audits exit `1` on critical or serious findings by default, so they work as CI gates. `--fail-on` moves that line, and `--fail-on none` only reports.
+Run `node "$ATELIER" <alias> --help` for any skill's options, and `node "$ATELIER" --help` for the list. Every command exits `0` on success and `2` when it could not run; the two audits exit `1` on critical or serious findings by default, so they work as CI gates. `--fail-on` moves that line, and `--fail-on none` only reports. For a page that already has findings, see [Turn the gate on for an existing site](#turn-the-gate-on-for-an-existing-site).
 
 ## Use the GitHub Action
 
@@ -169,6 +169,7 @@ jobs:
 | `brand` | none | Path to a brand.json whose `targets`, `motion` and `surfaces` set the budgets |
 | `root` | the HTML file's folder | Folder whose files a local page may load. Set it to the build folder when pages load `../` assets, or the audits skip those files. Ignored for http(s) targets |
 | `fail-on` | `serious` | The least serious finding that fails the job: `critical`, `serious`, `moderate`, `minor`, or `none` to only report. An audit that could not run always fails the job |
+| `baseline` | none | Path to a file with the findings the site already has, so that only new ones fail the job. See [below](#turn-the-gate-on-for-an-existing-site) |
 | `a11y-ignore` | none | axe rules to skip, separated by commas or newlines |
 | `a11y-exclude` | none | CSS selectors of what the accessibility audit leaves out, one per line |
 | `ux-ignore` | none | Runtime UX rules to skip, separated by commas or newlines |
@@ -222,6 +223,32 @@ This example reports findings without failing the job, but still fails it when a
 ```
 
 `@v1` follows the newest 1.x release, which may add runtime-ux rules. To keep the gate fixed, pin a release: `EthanY33/atelier@v1.1.1`.
+
+### Turn the gate on for an existing site
+
+A site that already has findings would fail from the first run. Record them in a baseline file, and the gate fails only on new ones.
+
+1. Run both audits on the page with `--update-baseline`. They write what they find to `.atelier/audit-baseline.json` and exit `0`. One file holds both audits and every page of the site.
+
+   ```bash
+   node "$ATELIER" a11y dist/index.html --update-baseline
+   node "$ATELIER" ux dist/index.html --update-baseline
+   ```
+
+2. Commit the file and give it to the action:
+
+   ```yaml
+         - uses: EthanY33/atelier@v1
+           with:
+             target: dist/index.html
+             baseline: .atelier/audit-baseline.json
+   ```
+
+Record the file with the target and the options that the action uses. A local file and the same page on a server have different names in it, and options such as `--dynamic` and `--exclude` change what is found. Review a change to the file like code, because each added entry is a finding that the gate accepts.
+
+The reports list the known findings that are gone under "Fixed since baseline". Run `--update-baseline` again to take them out of the file, or they pass if they come back. A known finding that a run could not look for, for example because its script did not load, counts as not checked and stays in the file.
+
+A known finding is recognized by its page, its rule and its place in the page, so moving it down the page does not make it new. Neither does a new build that only changes the hash in a file name such as `index-BxK3f9aQ.js`. If one is fixed and another of the same rule appears in the same place, the gate passes. [Audit baseline](api.md#audit-baseline) has the details.
 
 ## Next
 

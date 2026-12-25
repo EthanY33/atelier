@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { RULES } from '../../plugins/atelier/skills/runtime-ux-audit/index.mjs';
 import { HEADLINES, headlineRuleIds } from '../../plugins/atelier/skills/runtime-ux-audit/lib/headline.mjs';
 import { AREAS, toShortRuleId } from '../../plugins/atelier/skills/runtime-ux-audit/lib/options.mjs';
-import { REPO_ROOT, SKILL_DIR } from './helpers.mjs';
+import { REPO_ROOT, SKILL_DIR, runFixture } from './helpers.mjs';
 
 const SKILL_MD = readFileSync(join(SKILL_DIR, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
 const SPEC = readFileSync(join(REPO_ROOT, 'docs', 'specs', 'runtime-ux-audit.md'), 'utf8').replace(/\r\n/g, '\n');
@@ -82,6 +82,16 @@ describe('rule registry', () => {
     const shorts = RULES.map((r) => toShortRuleId(r.id));
     for (const id of DEFERRED) expect(shorts, id).not.toContain(id);
     for (const id of ADDED) expect(shorts, id).toContain(id);
+  });
+
+  it('names css in the methods of every rule that reads a stylesheet, because a baseline relies on it', async () => {
+    const readers = new Set();
+    const spies = RULES.filter((r) => !r.methods.includes('css')).map((r) => ({
+      ...r,
+      check: (ctx) => r.check({ ...ctx, css: new Proxy(ctx.css, { get: (css, key) => { readers.add(r.id); return css[key]; } }) }),
+    }));
+    for (const area of AREAS) expect((await runFixture(area, { rules: spies })).raw.errors).toEqual([]);
+    expect([...readers]).toEqual([]);
   });
 });
 
