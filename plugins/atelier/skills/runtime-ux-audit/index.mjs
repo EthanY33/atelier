@@ -19,7 +19,7 @@ import { normalizeOptions, parseCliArgs, USAGE } from './lib/options.mjs';
 import { runRules } from './lib/runner.mjs';
 import { computeHighlights } from './lib/headline.mjs';
 import { buildRaw, summarize } from './lib/report-raw.mjs';
-import { buildMarkdownReport } from './lib/report-md.mjs';
+import { buildMarkdownReport, missingInputs } from './lib/report-md.mjs';
 import { UxAuditError, fromPreflight } from './lib/errors.mjs';
 import { RULES } from './rules/index.mjs';
 
@@ -205,6 +205,8 @@ export async function main(argv = process.argv.slice(2)) {
       const shown = est !== null ? `${est} ms` : inp?.belowThreshold ? '< 16 ms' : 'n/a';
       process.stdout.write(`INP est.: ${shown} (budget ${budget} ms)\n`);
     }
+    const missing = missingInputs(res.raw.resources);
+    if (missing.length) process.stderr.write(`atelier: warning: ${missing.join('; ')}. Problems in such files are not reported. See Coverage in ${res.reportPath}.\n`);
     return res.pass ? 0 : 1;
   } catch (err) {
     if (err instanceof UxAuditError && err.code === 'USAGE') {

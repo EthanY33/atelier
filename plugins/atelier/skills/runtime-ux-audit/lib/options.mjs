@@ -33,6 +33,9 @@ export function toShortRuleId(id) {
   return s.startsWith(RULE_PREFIX) ? s.slice(RULE_PREFIX.length) : s;
 }
 
+/** The longest delay a Node timer takes. Past it, the timer fires after 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
 
 /** Validate an ISO 8601 date-time and return its canonical toISOString(). */
@@ -80,6 +83,10 @@ export function normalizeOptions(opts) {
   for (const [k, v] of Object.entries(opts.limits ?? {})) {
     if (!(k in DEFAULT_LIMITS)) throw usage(`Unknown limit: ${k}`);
     limits[k] = positiveInt(v, `limits.${k}`);
+  }
+  // Without this, --timeout could never let one request run past the 30 s all requests share.
+  if (opts.limits?.totalTimeoutMs === undefined) {
+    limits.totalTimeoutMs = Math.min(Math.max(limits.totalTimeoutMs, 3 * limits.timeoutMs), MAX_TIMER_MS);
   }
   const dynamicLimits = { ...DYNAMIC_LIMITS };
   for (const [k, v] of Object.entries(opts.dynamicLimits ?? {})) {
@@ -135,7 +142,8 @@ Options:
   --allow-origin <origin>   also fetch subresources from this origin; repeatable
                             (under --dynamic, a local page may reach only
                             these origins besides the loopback server)
-  --timeout <ms>            per-request network timeout (default 10000)
+  --timeout <ms>            per-request network timeout (default 10000); all
+                            requests together get 30 s, or 3x this if longer
   --max-bytes <n>           per-resource size cap in bytes (default 2097152)
   --timestamp <iso>         fixed report timestamp, for reproducible output
   --out <dir>               same as the outDir argument

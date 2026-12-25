@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Repository tooling only, nothing ships: the workflows pin every third-party GitHub Action to a commit and `npm run check:versions` fails on one that is not. The weekly audit now also covers the root dev dependencies, and its outdated report no longer lists every plugin pin as MISSING.
+### Fixed
+
+- runtime-ux-audit: `--timeout` now also raises the time all requests share, which was fixed at 30 seconds. `--timeout 60000` on a page that answers after 35 seconds used to stop at 30 and ask you to raise `--timeout`. All requests together now get 30 seconds, or three times `--timeout` if that is longer, so the default does not change.
+- runtime-ux-audit now says when it could not read one of the page's own stylesheets or scripts, for example because of a 404, a timeout, the 64 file cap, a file outside `--root` or a syntax error. It prints one warning with the counts on stderr and adds a `Not read:` line under `Pass:` in `ux-report.md`. Before, only the Coverage section at the end listed such a file, and the audit could pass without a warning. Exit codes, stdout and `ux-raw.json` do not change.
 
 ## [1.1.1] - 2026-12-22
 

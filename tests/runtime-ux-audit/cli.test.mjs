@@ -215,6 +215,38 @@ describe('main() in process', () => {
       cleanup();
     }
   });
+
+  it('prints one warning on stderr when a file of the page could not be read, and changes nothing else', async () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      writeFileSync(join(dir, 'index.html'), readFileSync(CLEAN, 'utf8').replace('</main>', '</main>\n<script src="app.js"></script>'));
+      const args = [join(dir, 'index.html'), join(dir, 'o'), '--no-brand', '--timestamp', '2026-01-01T00:00:00Z'];
+      const report = join(dir, 'o', 'ux-report.md');
+      const stdout = `Report written to: ${report}\nViolations: critical 0, serious 0, moderate 0, minor 0\n`;
+      expect(await capture(args)).toEqual({
+        code: 0,
+        stdout,
+        stderr: `atelier: warning: 1 same-origin script could not be loaded. Problems in such files are not reported. See Coverage in ${report}.\n`,
+      });
+      expect(readFileSync(report, 'utf8')).toContain('\nPass: yes\nNot read: 1 same-origin script could not be loaded.');
+      writeFileSync(join(dir, 'app.js'), 'go();\n');
+      expect(await capture(args)).toEqual({ code: 0, stdout, stderr: '' });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('--timeout raises the time budget of the whole download too', async () => {
+    const budget = vi.spyOn(AbortSignal, 'timeout');
+    const { dir, cleanup } = tempDir();
+    try {
+      expect((await capture([CLEAN, join(dir, 'o'), '--no-brand', '--timeout', '60000'])).code).toBe(0);
+      expect(budget).toHaveBeenCalledWith(180_000);
+    } finally {
+      budget.mockRestore();
+      cleanup();
+    }
+  });
 });
 
 describe('argument parsing', () => {

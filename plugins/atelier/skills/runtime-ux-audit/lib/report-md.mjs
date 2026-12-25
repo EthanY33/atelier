@@ -86,7 +86,14 @@ function renderEntry(lines, v) {
   if (total > SHOWN_NODES) lines.push(`  - ... and ${total - SHOWN_NODES} more`);
 }
 
-function missingInputs(resources) {
+/**
+ * The page's own stylesheets and scripts that were not analyzed, as phrases
+ * such as '1 same-origin script could not be loaded'. Counts only, nothing
+ * from the page, so the CLI prints them as they are.
+ * @param {Array<{ kind: string, status: string, reason?: string|null }>} resources
+ * @returns {string[]} empty when everything was read
+ */
+export function missingInputs(resources) {
   const firstParty = resources.filter((r) => r.kind !== 'document' && !(r.status === 'skipped' && COMPLETE_SKIP_REASONS.has(r.reason)) && r.reason !== 'duplicate' && r.status !== 'parsed');
   const count = (kinds, pred) => firstParty.filter((r) => kinds.includes(r.kind) && pred(r)).length;
   const parts = [];
@@ -132,6 +139,7 @@ export function buildMarkdownReport(result) {
   const areas = AREAS.filter((a) => result.mode.areas.includes(a));
   const totalRules = SEVERITIES.reduce((n, s) => n + summary.rules[s], 0);
   const totalInstances = SEVERITIES.reduce((n, s) => n + summary.instances[s], 0);
+  const missing = missingInputs(result.resources);
 
   lines.push('# Runtime UX audit', '');
   lines.push(`URL: ${inline(result.url)}`);
@@ -139,6 +147,7 @@ export function buildMarkdownReport(result) {
   lines.push(`Mode: ${modeLine(result)}`);
   lines.push(`Total violations: ${plural(totalRules, 'rule')}, ${plural(totalInstances, 'instance')} (${SEVERITIES.map((s) => `${s}: ${summary.rules[s]}`).join(', ')})`);
   lines.push(summary.pass ? 'Pass: yes' : `Pass: no (${summary.rules.critical} critical, ${summary.rules.serious} serious)`);
+  if (missing.length) lines.push(`Not read: ${missing.join('; ')}. Problems in such files are not reported. See Coverage.`);
   lines.push('');
 
   lines.push('| Area | Critical | Serious | Moderate | Minor | Highlights |');
@@ -173,7 +182,6 @@ export function buildMarkdownReport(result) {
   if (!run.incomplete.length) {
     lines.push('None.', '');
   } else {
-    const missing = missingInputs(result.resources);
     lines.push(`These findings rest on something being absent, but some inputs were missing${missing.length ? ` (${missing.join('; ')})` : ''}. Check them by hand.`, '');
     for (const v of run.incomplete) {
       renderEntry(lines, v);

@@ -268,6 +268,33 @@ describe('report', () => {
     expect(hl).toEqual({ mobile: { 'tap targets under 44px': 5, 'vh without dvh': 0, 'safe-area gaps': 0, 'touch/scroll hijacks': 0, 'viewport meta': 0, PWA: 0 } });
   });
 
+  it('says directly under Pass: what was not read, in counts only, and nothing when all was read', async () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const underPass = async () => {
+        const { markdown } = await auditRuntimeUx({ url: join(dir, 'index.html'), rules: [], write: false, timestamp: FIXED_TS });
+        const lines = markdown.split('\n');
+        const at = lines.indexOf('Pass: yes');
+        expect(at).toBeGreaterThan(0);
+        return { line: lines[at + 1], notRead: lines.filter((l) => l.startsWith('Not read:')).length };
+      };
+      // Another origin and print-only sheets are skipped on purpose, so they never count.
+      const skipped = '<link rel="stylesheet" href="https://cdn.example.com/x.css"><link rel="stylesheet" href="print.css" media="print">';
+      writeFiles(dir, {
+        'index.html': `<!doctype html>${skipped}<link rel="stylesheet" href="gone.css"><script src="bad.js"></script><script src="gone.js"></script><script src="./Pass: yes.js"></script>`,
+        'bad.js': 'let = ;',
+      });
+      expect(await underPass()).toEqual({
+        line: 'Not read: 1 same-origin stylesheet could not be loaded; 1 same-origin script failed to parse; 2 same-origin scripts could not be loaded. Problems in such files are not reported. See Coverage.',
+        notRead: 1,
+      });
+      writeFiles(dir, { 'index.html': `<!doctype html>${skipped}<link rel="stylesheet" href="a.css"><script src="a.js"></script>`, 'a.css': '.a{}', 'a.js': 'a();' });
+      expect(await underPass()).toEqual({ line: '', notRead: 0 });
+    } finally {
+      cleanup();
+    }
+  });
+
   it('writes both files when write is true', async () => {
     const { dir, cleanup } = tempDir();
     try {
@@ -335,6 +362,18 @@ describe('options', () => {
     expect(o.outDir).toBe('ux-report');
     expect(o.write).toBe(true);
     expect(o.limits.maxBytes).toBe(2 * 1024 * 1024);
+  });
+
+  it('gives the whole download 30 s, or three times a longer timeoutMs', () => {
+    const total = (limits) => normalizeOptions({ url: 'x.html', limits }).limits.totalTimeoutMs;
+    expect(total(undefined)).toBe(30_000);
+    expect(total({ timeoutMs: 500 })).toBe(30_000);
+    expect(total({ timeoutMs: 10_000 })).toBe(30_000);
+    expect(total({ timeoutMs: 60_000 })).toBe(180_000);
+    expect(total({ timeoutMs: 60_000, totalTimeoutMs: 5000 })).toBe(5000);
+    expect(total({ totalTimeoutMs: 5000, timeoutMs: 60_000 })).toBe(5000);
+    // Node runs a timer over 2^31 - 1 ms after 1 ms instead, which would end the audit at once.
+    expect(total({ timeoutMs: 1_000_000_000 })).toBe(2 ** 31 - 1);
   });
 
   it('throws USAGE for bad options', () => {

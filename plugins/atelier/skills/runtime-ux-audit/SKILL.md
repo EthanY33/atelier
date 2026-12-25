@@ -33,15 +33,16 @@ node --input-type=module -e "const { pathToFileURL } = await import('node:url');
 | `--area <name>` (repeat or comma list) | `areas: [...]` | `transitions,inp,panels,mobile` |
 | `--ignore <rule-id>` (repeat) | `ignore: [...]` | none; short or full ids |
 | `--allow-origin <origin>` (repeat) | `allowOrigins: [...]` | none; other origins are skipped (and blocked for a local page under `--dynamic`) |
-| `--timeout <ms>` / `--max-bytes <n>` | `limits: { timeoutMs, maxBytes }` | 10000 / 2 MiB per request (network only) |
+| `--timeout <ms>` / `--max-bytes <n>` | `limits: { timeoutMs, maxBytes }` | 10000 / 2 MiB per request (network only); all requests together get 30 s, or 3x the timeout if longer |
 | `--timestamp <iso>` | `timestamp` | now; set it for reproducible reports |
 | | `write: false` | returns the reports without writing files (paths are null) |
 
 ## Output
 
-- `ux-report.md`: URL, timestamp, mode, totals and pass line; a table per area (failed rules per severity plus headline counts, and `INP est.` under `--dynamic`); findings by area and severity with 5 instances per rule; `Needs review`; `Coverage` (resources read or skipped, rule statuses, suppressed count).
+- `ux-report.md`: URL, timestamp, mode, totals, pass line and, when a same-origin file was not read, a `Not read:` line; a table per area (failed rules per severity plus headline counts, and `INP est.` under `--dynamic`); findings by area and severity with 5 instances per rule; `Needs review`; `Coverage` (resources read or skipped, rule statuses, suppressed count).
 - `ux-raw.json`: validates against the plugin's `schemas/ux-audit.schema.json`. Up to 50 nodes per rule, each `{ selector, snippet, location, message?, confidence?, data? }`; per-rule statuses; `metrics.inpP75Ms` (a lab estimate under `--dynamic`, else null).
 - stdout: `Report written to: <path>`, `Violations: critical N, serious N, moderate N, minor N`, and `INP est.: N ms (budget M ms)` under `--dynamic`.
+- stderr: one `atelier: warning: ...` line with counts when a same-origin stylesheet or script could not be loaded or parsed, for example a 404, a timeout, the 64 file cap, a file outside `--root` or a syntax error. Problems in such files are not reported, so a pass does not cover them. `Coverage` names them with the reason (up to 20 skipped and 20 failed; `resources` in `ux-raw.json` has all). The exit code does not change.
 - Same inputs and timestamp give byte-identical files.
 
 ## Budgets (brand.json)

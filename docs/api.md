@@ -406,7 +406,7 @@ Exit codes: 0 video written; 2 usage or runtime error.
   | `areas` | all four | Array of area names |
   | `ignore` | `[]` | Rule ids to skip, short (`no-unload-handler`) or full |
   | `allowOrigins` | `[]` | Extra http(s) origins to fetch subresources from (and, under `dynamic`, that a local page may reach) |
-  | `limits` | `{ timeoutMs: 10000, maxBytes: 2097152 }` | Per-request network timeout and size cap |
+  | `limits` | `{ timeoutMs: 10000, maxBytes: 2097152 }` | Per-request network timeout and size cap. All requests together get 30 seconds, or three times `timeoutMs` if that is longer. |
   | `timestamp` | now | ISO 8601 report time; fix it for byte-identical output |
   | `write` | `true` | `false` returns the reports without writing files |
   | `cwd` | `process.cwd()` | Base for relative `url`, `brand` and `outDir` |
@@ -436,11 +436,11 @@ atelier ux <url|file> [outDir] [options]
 | `--area <name>` | all four | Repeatable or comma separated |
 | `--ignore <rule-id>` | | Repeatable |
 | `--allow-origin <origin>` | | Repeatable |
-| `--timeout <ms>` | `10000` | Per-request network timeout |
+| `--timeout <ms>` | `10000` | Per-request network timeout. All requests together get 30 seconds, or three times this value if that is longer. |
 | `--max-bytes <n>` | `2097152` | Per-resource size cap |
 | `--timestamp <iso>` | now | Fixed report time |
 
-Writes `<outDir>/ux-report.md` and `<outDir>/ux-raw.json`. stdout: `Report written to: <path>`, `Violations: critical N, serious N, moderate N, minor N`, and under `--dynamic` `INP est.: N ms (budget M ms)`. The same inputs and timestamp give byte-identical files.
+Writes `<outDir>/ux-report.md` and `<outDir>/ux-raw.json`. stdout: `Report written to: <path>`, `Violations: critical N, serious N, moderate N, minor N`, and under `--dynamic` `INP est.: N ms (budget M ms)`. When a same-origin stylesheet or script could not be loaded or parsed, stderr gets one `atelier: warning: ...` line with the counts and the report a `Not read:` line under `Pass:`; stdout, `ux-raw.json` and the exit code stay the same. The same inputs and timestamp give byte-identical files.
 
 Suppression: `data-atelier-ignore="<rule-id>"` on an element or an ancestor, `/* atelier-ignore <rule-id> */` before a CSS rule or declaration, or `// atelier-ignore <rule-id>` on or above a JS line. Without an id the marker suppresses every rule at that spot.
 

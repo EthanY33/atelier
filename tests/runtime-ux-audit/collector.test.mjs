@@ -345,6 +345,24 @@ describe('http inputs', () => {
     });
   });
 
+  it('lists what the total time budget cut off as failed, and stops asking for more', async () => {
+    const calls = [];
+    // Answers the document at once and nothing else. Like fetch, it rejects when its signal aborts.
+    const fetchImpl = (url, { signal }) => {
+      calls.push(url);
+      if (url === 'https://slow.test/') return Promise.resolve(new Response('<link rel="stylesheet" href="/a.css"><link rel="stylesheet" href="/b.css">'));
+      return new Promise((resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+    };
+    const c = await collect('https://slow.test/', { fetchImpl, limits: { totalTimeoutMs: 50 } });
+    expect(summary(c.resources)).toEqual([
+      ['document', 'https://slow.test/', 'parsed', null],
+      ['stylesheet', '/a.css', 'failed', 'timeout'],
+      ['stylesheet', '/b.css', 'failed', 'timeout'],
+    ]);
+    expect(c.cssComplete).toBe(false);
+    expect(calls).toEqual(['https://slow.test/', 'https://slow.test/a.css']);
+  });
+
   it('uses an injected fetchImpl and a bounded fetch helper', async () => {
     const calls = [];
     const fetchImpl = async (url, init) => {

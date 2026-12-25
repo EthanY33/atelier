@@ -22,7 +22,7 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" ux '<url-or-file>' --out 'ux-report'
 
 On exit 0 or 1, read `<out>/ux-report.md` and reply with:
 
-1. The `Violations:` line, the mode (static or dynamic), the `INP est.` line under `--dynamic`, and the report path.
+1. The `Violations:` line, the mode (static or dynamic), the `INP est.` line under `--dynamic`, and the report path. If the report has a `Not read:` line under `Pass:`, include it: the audit did not check those files, so a pass does not cover them.
 2. The critical and serious findings grouped by area, in report order (Transitions, INP, Panels, Mobile). For each: the rule id without the `atelier/runtime-ux/` prefix, the severity, where it is (selector and `file:line:col`), and the fix from the instance message.
 3. The top 3 fixes to make first: critical before serious, then by instance count.
 4. One line counting the moderate and minor findings and the `Needs review` items, which are in the report.

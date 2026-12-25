@@ -5,6 +5,7 @@ Timestamp: 2026-01-01T00:00:00.000Z
 Mode: static
 Total violations: 5 rules, 13 instances (critical: 1, serious: 1, moderate: 2, minor: 1)
 Pass: no (1 critical, 1 serious)
+Not read: 1 same-origin script could not be loaded. Problems in such files are not reported. See Coverage.
 
 | Area | Critical | Serious | Moderate | Minor | Highlights |
 |---|---|---|---|---|---|

@@ -5,6 +5,7 @@ Timestamp: 2026-01-01T00:00:00.000Z
 Mode: static + dynamic (Chromium 153, Pixel 7, 4x CPU)
 Total violations: 8 rules, 16 instances (critical: 1, serious: 3, moderate: 3, minor: 1)
 Pass: no (1 critical, 3 serious)
+Not read: 1 same-origin script could not be loaded. Problems in such files are not reported. See Coverage.
 
 | Area | Critical | Serious | Moderate | Minor | Highlights |
 |---|---|---|---|---|---|
