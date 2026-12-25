@@ -5,9 +5,11 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { findOnPath as legacyFindOnPath, recordHtml, runCli } from '../plugins/atelier/skills/html-to-video/index.mjs';
+import { checkWebpEncoder, findOnPath as legacyFindOnPath, recordHtml, runCli } from '../plugins/atelier/skills/html-to-video/index.mjs';
 import { localFileScope, localFileVerdict, restrictLocalFiles } from '../plugins/atelier/skills/html-to-video/local-files.mjs';
 import { findOnPath, launchChromium, PreflightError } from '../plugins/atelier/lib/preflight.mjs';
+import { sharp } from './helpers/plugin-deps.mjs';
+import { isWin, touch } from './lib/helpers.mjs';
 
 // ---------------------------------------------------------------------------
 // Feature detection: resolve ffmpeg the same way recordHtml does, so the skip
@@ -18,6 +20,8 @@ const FFMPEG = findOnPath('ffmpeg');
 const FFPROBE = findOnPath('ffprobe');
 const hasFfmpeg = FFMPEG !== null;
 const hasProbe = hasFfmpeg && FFPROBE !== null;
+// Some builds have no WebP encoder, Homebrew's plain ffmpeg among them.
+const hasWebp = hasFfmpeg && /\blibwebp_anim\b/.test(spawnSync(FFMPEG, ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout);
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SKILL_DIR = join(REPO, 'plugins', 'atelier', 'skills', 'html-to-video');
@@ -119,6 +123,23 @@ function decodeFrames(file, width, height) {
     px(frame, x, y) {
       const o = frame * frameSize + (y * width + x) * 3;
       return [r.stdout[o], r.stdout[o + 1], r.stdout[o + 2]];
+    },
+  };
+}
+
+/** Open an image from memory: sharp keeps a file it opened locked on Windows, so afterEach could not remove it. */
+const readImage = (file, options) => sharp(readFileSync(file), options);
+
+/** Read an animated GIF or WebP with sharp: many ffprobe builds cannot read an animated WebP. */
+async function decodeAnimation(file) {
+  const image = readImage(file, { animated: true });
+  const { format, width, pageHeight: height, pages: count, loop, delay } = await image.metadata();
+  const rgb = await image.removeAlpha().raw().toBuffer();
+  return {
+    format, width, height, count, loop, delay,
+    px(frame, x, y) {
+      const o = ((frame * height + y) * width + x) * 3;
+      return [rgb[o], rgb[o + 1], rgb[o + 2]];
     },
   };
 }
@@ -250,7 +271,21 @@ describe('recordHtml option validation', () => {
     [{ width: 1.5 }, /width must be an integer/],
     [{ height: -5 }, /height must be an integer/],
     [{ height: 100000 }, /height must be an integer/],
-    [{ format: 'gif' }, /format must be "mp4" or "webm"/],
+    [{ format: 'avi' }, /format must be "mp4", "webm", "gif" or "webp", got "avi"/],
+    [{ format: 'gif' }, /format "gif" does not match the output extension "\.mp4"/],
+    [{ format: 'webp', outPath: 'clip.webm' }, /does not match the output extension/],
+    [{ format: 'webp', outPath: 'clip.gif' }, /does not match the output extension/],
+    [{ format: 'gif', outPath: 'clip.WEBP' }, /does not match the output extension/],
+    [{ fps: 51, outPath: 'clip.gif' }, /fps must be at most 50 for GIF, got 51/],
+    [{ fps: 91, outPath: 'clip.webp' }, /fps must be at most 90 for WebP, got 91/],
+    [{ audioSource: () => {}, outPath: 'clip.gif' }, /GIF and WebP have no sound/],
+    [{ audioSource: () => {}, outPath: 'clip.webp' }, /GIF and WebP have no sound/],
+    [{ outWidth: 80 }, /outWidth is for GIF and WebP/],
+    [{ outWidth: 80, outPath: 'clip.gif', format: 'webm' }, /outWidth is for GIF and WebP/],
+    [{ outWidth: 1281, outPath: 'clip.gif' }, /outWidth must be an integer from 1 to 1280, the captured width, got 1281/],
+    [{ outWidth: 161, width: 160, outPath: 'clip.webp' }, /outWidth must be an integer from 1 to 160/],
+    [{ outWidth: 0, outPath: 'clip.webp' }, /outWidth must be an integer/],
+    [{ outWidth: '80', outPath: 'clip.gif' }, /outWidth must be an integer .*, got "80"/],
     [{ format: 'mp4', outPath: 'clip.webm' }, /does not match the output extension/],
     [{ format: 'webm', outPath: 'clip.MP4' }, /does not match the output extension/],
     [{ audioSource: 'track.wav' }, /audioSource must be a function/],
@@ -319,6 +354,50 @@ describe('recordHtml option validation', () => {
     expect(err).toBeInstanceOf(PreflightError);
     expect(err.code).toBe('FFMPEG_MISSING');
     expect(err.fix).toBeTruthy();
+    expect(contexts).toBe(0);
+    expect(leaked).toEqual([]);
+    expect(existsSync(join(tmp, 'out'))).toBe(false);
+  });
+
+  it('the encoder check rejects an ffmpeg that lists no libwebp_anim', () => {
+    const list = (...rows) => ['Encoders:', ' V..... = Video', ' ------', ...rows, ''].join('\n');
+    const gif = ' V....D gif                  GIF (Graphics Interchange Format)';
+    const still = ' V....D libwebp              libwebp WebP image (codec webp)';
+    const anim = ' V....D libwebp_anim         libwebp WebP image (codec webp)';
+    expect(() => checkWebpEncoder(list(gif, anim, still))).not.toThrow();
+    expect(() => checkWebpEncoder(list(gif, anim, still).replaceAll('\n', '\r\n'))).not.toThrow();
+    for (const without of [list(gif, still), list(' V....D other                not libwebp_anim'), '']) {
+      let err;
+      try {
+        checkWebpEncoder(without);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(PreflightError);
+      expect(err.code).toBe('WEBP_ENCODER_MISSING');
+      expect(err.message).toMatch(/libwebp_anim/);
+      expect(err.fix).toMatch(/\.gif/);
+    }
+  });
+
+  it('checks for the WebP encoder before launching a browser or creating anything', async () => {
+    const page = writeHtml('page.html', SIMPLE_HTML);
+    // An ffmpeg without libwebp_anim. Windows only starts real programs, so there it fails to run.
+    const fake = touch(join(tmp, 'bin', isWin ? 'ffmpeg.exe' : 'ffmpeg'), '#!/bin/sh\necho " V....D libwebp              libwebp WebP image (codec webp)"\n');
+    let contexts = 0;
+    const fakeBrowser = { newContext: async () => { contexts++; throw new Error('browser used'); } };
+    const savedPath = process.env.PATH;
+    let err;
+    const leaked = await withPrivateTemp(async () => {
+      process.env.PATH = dirname(fake);
+      try {
+        err = await recordHtml({ url: page, outPath: join(tmp, 'out', 'clip.webp'), browser: fakeBrowser }).catch((e) => e);
+      } finally {
+        process.env.PATH = savedPath;
+      }
+    });
+    expect(err).toBeInstanceOf(Error);
+    if (!isWin) expect(err.code).toBe('WEBP_ENCODER_MISSING');
     expect(contexts).toBe(0);
     expect(leaked).toEqual([]);
     expect(existsSync(join(tmp, 'out'))).toBe(false);
@@ -695,6 +774,89 @@ describe.skipIf(!hasFfmpeg)('recordHtml', () => {
     expect(isRed(frames.px(0, 641, 361))).toBe(true);
   });
 
+  // The CSS bar of RAF_HTML covers t / 1000 of the width at t ms, so no two frames are the same.
+  for (const [ext, magic, maxFps, test] of [['gif', /^GIF89a/, 50, it], ['webp', /^RIFF[\s\S]{4}WEBP/, 90, it.skipIf(!hasWebp)]]) {
+    test(`writes an animated .${ext} that loops, with frame N at N / fps seconds`, async () => {
+      const page = writeHtml('raf.html', RAF_HTML);
+      const outPath = join(tmp, `out.${ext}`);
+      const leaked = await withPrivateTemp(async () => {
+        await recordHtml({ url: page, duration: 1, width: 160, height: 90, fps: 10, outPath, browser });
+      });
+      expect(leaked).toEqual([]);
+      expect(readFileSync(outPath).toString('latin1', 0, 12)).toMatch(magic);
+      const anim = await decodeAnimation(outPath);
+      expect(anim).toMatchObject({ format: ext, width: 160, height: 90, count: 10, loop: 0 });
+      const total = anim.delay.reduce((sum, ms) => sum + ms, 0);
+      expect(Math.abs(total - 1000), `delays ${anim.delay}`).toBeLessThanOrEqual(100);
+      for (let f = 0; f < 10; f++) {
+        const edge = edgeX(anim, f, 10, 160);
+        expect(Math.abs(edge - 16 * f), `frame ${f}: bar edge ${edge}`).toBeLessThanOrEqual(2);
+      }
+    });
+
+    test(`at ${maxFps} fps no frame of a .${ext} is as short as 10 ms, which browsers slow down`, async () => {
+      const outPath = join(tmp, `fast.${ext}`);
+      await recordHtml({ url: writeHtml('raf.html', RAF_HTML), duration: 0.2, width: 160, height: 90, fps: maxFps, outPath, browser });
+      const { delay } = await decodeAnimation(outPath);
+      expect(Math.min(...delay), `delays ${delay}`).toBeGreaterThan(10);
+    });
+
+    test(`outWidth scales a .${ext} down and leaves the page layout alone`, async () => {
+      // Blue only while the page is 160 px wide.
+      const page = writeHtml('layout.html', '<!DOCTYPE html><html><head><style>body { margin: 0; background: rgb(255,0,0); } @media (width: 160px) { body { background: rgb(0,0,255); } }</style></head><body></body></html>');
+      const outPath = join(tmp, `small.${ext}`);
+      await recordHtml({ url: page, duration: 0.2, width: 160, height: 90, fps: 10, outWidth: 80, outPath, poster: true, browser });
+      const { data, info } = await readImage(outPath).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      expect([info.width, info.height]).toEqual([80, 45]);
+      expect(isBlue(data.subarray(0, 3)), `first pixel ${data.subarray(0, 3)}`).toBe(true);
+      // The poster is the captured frame.
+      expect(await readImage(join(tmp, 'small-poster.jpg')).metadata()).toMatchObject({ width: 160, height: 90 });
+    });
+  }
+
+  it.runIf(process.env.GITHUB_ACTIONS === 'true' && process.platform === 'linux')('the Ubuntu CI job has the WebP encoder, so the WebP cases run there', () => {
+    expect(hasWebp).toBe(true);
+  });
+
+  it('a GIF keeps the colors of the whole clip, not only those of its first frame', async () => {
+    const colors = [[17, 15, 27], [242, 204, 143]];
+    const page = writeHtml('colors.html', `<!DOCTYPE html><html><body style="margin:0;background:rgb(${colors[0]})"><script>
+setTimeout(() => { document.body.style.background = 'rgb(${colors[1]})'; }, 50);
+</script></body></html>`);
+    const outPath = join(tmp, 'colors.gif');
+    await recordHtml({ url: page, duration: 0.2, width: 64, height: 48, fps: 10, outPath, browser });
+    const anim = await decodeAnimation(outPath);
+    for (const [f, color] of colors.entries()) {
+      const px = anim.px(f, 32, 24);
+      const off = Math.max(...px.map((v, i) => Math.abs(v - color[i])));
+      expect(off, `frame ${f} is ${px}, the page was ${color}`).toBeLessThanOrEqual(10);
+    }
+  });
+
+  it('a GIF gets 15 fps unless --fps says otherwise', async () => {
+    const outPath = join(tmp, 'default.gif');
+    await recordHtml({ url: writeHtml('raf.html', RAF_HTML), duration: 1, width: 160, height: 90, outPath, browser });
+    const anim = await decodeAnimation(outPath);
+    expect(anim.count).toBe(15);
+    expect(Math.abs(anim.delay.reduce((sum, ms) => sum + ms, 0) - 1000), `delays ${anim.delay}`).toBeLessThanOrEqual(70);
+  });
+
+  it('every format but GIF gets 30 fps unless --fps says otherwise', async () => {
+    const page = writeHtml('raf.html', RAF_HTML);
+    for (const ext of hasWebp ? ['mp4', 'webm', 'webp'] : ['mp4', 'webm']) {
+      const outPath = join(tmp, `default.${ext}`);
+      await recordHtml({ url: page, duration: 0.2, width: 160, height: 90, outPath, browser });
+      const { count } = ext === 'webp' ? await decodeAnimation(outPath) : decodeFrames(outPath, 160, 90);
+      expect(count, ext).toBe(6);
+    }
+  });
+
+  it('an explicit mp4 format still wins over a .gif name', async () => {
+    const outPath = join(tmp, 'out.gif');
+    await recordHtml({ url: writeHtml('page.html', RED_HTML), duration: 0.1, width: 64, height: 48, fps: 10, outPath, format: 'mp4', browser });
+    expect(readFileSync(outPath).toString('latin1', 4, 8)).toBe('ftyp');
+  });
+
   it.skipIf(!hasProbe)('picks the container from format when the extension does not decide it', async () => {
     const page = writeHtml('page.html', SIMPLE_HTML);
     const noExt = join(tmp, 'clip');
@@ -974,6 +1136,12 @@ describe('html-to-video CLI', () => {
     [['a.html', 'b.mp4', '1', '--duration', '2'], /either as \[seconds\] or as --duration/],
     [['a.html', 'b.webm', '--format', 'mp4'], /does not match the output extension/],
     [['a.html', 'b.mp4', '--width', '12.5'], /width must be an integer/],
+    [['a.html', 'b.mp4', '--format', 'gif'], /does not match the output extension/],
+    [['a.html', 'b.gif', '--fps', '60'], /fps must be at most 50 for GIF, got 60/],
+    [['a.html', 'b.webp', '--fps', '120'], /fps must be at most 90 for WebP, got 120/],
+    [['a.html', 'b.gif', '--width', '160', '--out-width', '161'], /outWidth must be an integer from 1 to 160/],
+    [['a.html', 'b.webp', '--out-width', 'half'], /--out-width must be a number, got "half"/],
+    [['a.html', 'b.mp4', '--out-width', '80'], /outWidth is for GIF and WebP/],
     [['a.html', 'b.mp4', '--timeout', 'soon'], /--timeout must be a number, got "soon"/],
     [['a.html', 'b.mp4', '--timeout', '0'], /timeoutMs must be a positive number, got 0/],
     [['a.html', 'b.mp4', '--root', ''], /root must be a directory path, got ""/],
@@ -983,6 +1151,20 @@ describe('html-to-video CLI', () => {
     expect(out.stderr).toMatch(message);
     expect(out.stderr).toMatch(/Usage: atelier video/);
     expect(out.stdout).toBe('');
+  });
+
+  it('--audio with a GIF or WebP is a usage error and writes nothing', async () => {
+    const page = writeHtml('page.html', SIMPLE_HTML);
+    const wav = join(tmp, 'track.wav');
+    writeSilenceWav(wav, 0.1);
+    for (const name of ['out.gif', 'out.webp']) {
+      const { out, io } = capture();
+      expect(await runCli([page, join(tmp, name), '0.1', '--audio', wav], io)).toBe(2);
+      expect(out.stderr).toMatch(/^atelier: GIF and WebP have no sound: .*--audio/);
+      expect(out.stderr).toMatch(/Usage: atelier video/);
+      expect(out.stdout).toBe('');
+    }
+    expect(readdirSync(tmp).sort()).toEqual(['page.html', 'track.wav']);
   });
 
   it('runtime errors print one atelier: line and exit 2', async () => {
@@ -1037,6 +1219,15 @@ describe('html-to-video CLI', () => {
     expect([video.width, video.height]).toEqual([162, 90]);
     expect(Number(video.nb_read_frames)).toBe(5);
     expect(audio.codec_name).toBe('aac');
+  });
+
+  it.skipIf(!hasFfmpeg)('records a GIF with --out-width', async () => {
+    const outPath = join(tmp, 'cli.gif');
+    const { out, io } = capture();
+    const code = await runCli([writeHtml('page.html', RED_HTML), outPath, '0.2', '--width', '160', '--height', '90', '--out-width', '80'], io);
+    expect(code, out.stderr).toBe(0);
+    expect(out).toEqual({ stdout: `Video written to: ${outPath}\n`, stderr: '' });
+    expect(await readImage(outPath).metadata()).toMatchObject({ format: 'gif', width: 80, height: 45 });
   });
 
   it('bin/atelier video --help exits 0', () => {

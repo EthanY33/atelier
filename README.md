@@ -65,7 +65,7 @@ After that you just ask. *"Make social cards for every post in /blog."* *"Audit 
 | **og-card-generator** | "social cards for every blog post" | `atelier og` | 1200x630 PNG per page |
 | **brand-asset-pipeline** | "favicons and app icons from mark.svg" | `atelier assets` | favicons, app icons, social covers, art for Steam, itch.io, the App Store and Google Play |
 | **responsive-image-pipeline** | "make the hero images responsive" | `atelier images` | AVIF + WebP at 480 to 1920px, LQIP, a `<picture>` snippet |
-| **html-to-video** | "record the landing page as a 10 second clip" | `atelier video` | MP4 (H.264) or WebM (VP9), optional audio track |
+| **html-to-video** | "record the landing page as a 10 second clip" | `atelier video` | MP4 (H.264), WebM (VP9), animated GIF or WebP; optional audio track in MP4 and WebM |
 | **accessibility-design-audit** | "check this page against WCAG AA" | `atelier a11y` | `a11y-report.md` + raw axe JSON, CI exit code |
 | **runtime-ux-audit** | "audit the pricing page for mobile problems" | `atelier ux` | `ux-report.md` + `ux-raw.json`, CI exit code |
 

@@ -376,7 +376,7 @@ This section applies to `accessibility-design-audit` and `html-to-video` alike. 
 
 ## html-to-video
 
-`skills/html-to-video/index.mjs`, CLI `atelier video`. Records a page to MP4 (H.264) or WebM (VP9) on a virtual clock, so frame N shows the page N/fps seconds after the first frame. Needs ffmpeg on PATH and Playwright Chromium. Does not read brand.json.
+`skills/html-to-video/index.mjs`, CLI `atelier video`. Records a page to MP4 (H.264), WebM (VP9), an animated GIF or an animated WebP on a virtual clock, so frame N shows the page N/fps seconds after the first frame. Needs ffmpeg on PATH and Playwright Chromium. Does not read brand.json.
 
 ### Exports
 
@@ -385,13 +385,14 @@ This section applies to `accessibility-design-audit` and `html-to-video` alike. 
   | Option | Default | Meaning |
   |---|---|---|
   | `url` | required | http(s), `file:` or `data:` URL, or a path to an HTML file |
-  | `outPath` | required | `.mp4` or `.webm` file; parent directories are created |
+  | `outPath` | required | `.mp4`, `.webm`, `.gif` or `.webp` file; parent directories are created. GIF and WebP loop forever. |
   | `duration` | `5` | Seconds of page time; frames = round(duration x fps), at least 1 |
-  | `fps` | `30` | Frames per second, at most 240 |
+  | `fps` | `30`; GIF `15` | Frames per second, at most 240; GIF at most 50, WebP at most 90 |
   | `width`, `height` | `1280`, `720` | Viewport size, integers 1 to 8192. MP4 rounds an odd value up by 1 px. |
-  | `format` | from the extension, else `'mp4'` | `'mp4'` or `'webm'`; must agree with a `.mp4` or `.webm` extension |
+  | `outWidth` | the captured width | GIF and WebP only: width of the file in px, an integer from 1 to the captured width. The height follows. The page layout and the poster do not change. |
+  | `format` | from the extension, else `'mp4'` | `'mp4'`, `'webm'`, `'gif'` or `'webp'`; must agree with a `.mp4`, `.webm`, `.gif` or `.webp` extension, except that `'mp4'` and `'webm'` win over `.gif` and `.webp` |
   | `poster` | `false` | Also write `<name>-poster.jpg` (the first frame) next to the video |
-  | `audioSource` | none | `(wavPath: string) => void or Promise<void>`; must write a WAV at `wavPath` (48 kHz 16-bit PCM recommended). Audio is encoded to AAC (MP4) or Opus (WebM) and the output ends with the shorter stream. |
+  | `audioSource` | none | `(wavPath: string) => void or Promise<void>`; must write a WAV at `wavPath` (48 kHz 16-bit PCM recommended). Audio is encoded to AAC (MP4) or Opus (WebM) and the output ends with the shorter stream. GIF and WebP have no sound, so it is a `TypeError` with them. |
   | `timeoutMs` | `30000` | Navigation and load event timeout |
   | `allowHttpError` | `false` | Record a page that answers HTTP 4xx or 5xx |
   | `root` | the HTML file's folder | Local pages only: the folder whose files the page may load; see [Local pages](#local-pages) |
@@ -399,17 +400,19 @@ This section applies to `accessibility-design-audit` and `html-to-video` alike. 
   | `browser` | launch one | A Playwright Chromium `Browser` to reuse; it is left open |
   | `signal` | none | `AbortSignal`; aborting stops the capture or encode, removes the temp files and rejects with the abort reason |
 
-  Throws a `TypeError` for an invalid option before any work starts. Throws `FFMPEG_MISSING` (checked before Chromium launches), `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` for a missing prerequisite, and an `Error` for a page that answers HTTP 4xx or 5xx, cannot be opened or misses its load event, a `root` that does not exist or does not contain the page, or an `audioSource` that writes an empty file.
+  Throws a `TypeError` for an invalid option before any work starts. Throws `FFMPEG_MISSING` or, for WebP, `WEBP_ENCODER_MISSING` (both checked before Chromium launches), `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` for a missing prerequisite, and an `Error` for a page that answers HTTP 4xx or 5xx, cannot be opened or misses its load event, a `root` that does not exist or does not contain the page, or an `audioSource` that writes an empty file.
 - `findOnPath`. Re-export of the shared [`findOnPath`](#preflightmjs), kept for 0.2 callers.
 - `runCli(argv?: string[], { stdout?, stderr? }?): Promise<number>`. `stdout` and `stderr` are objects with `write(s)`. The first Ctrl+C aborts the recording and cleans up.
+
+`checkWebpEncoder` is also exported, for the tests; it is not covered.
 
 ### CLI
 
 ```
-atelier video <url|file.html> <out.mp4|out.webm> [seconds] [options]
+atelier video <url|file.html> <out.mp4|.webm|.gif|.webp> [seconds] [options]
 ```
 
-`-d, --duration <s>` (same as `[seconds]`; give one), `--fps <n>`, `--width <px>`, `--height <px>`, `-f, --format <mp4|webm>`, `--poster`, `--audio <file>` (copied in as the audio track; any format ffmpeg reads), `--timeout <ms>`, `--allow-http-error`, `--root <dir>`. stdout: `Video written to: <path>`, and `Poster written to: <path>` with `--poster`.
+`-d, --duration <s>` (same as `[seconds]`; give one), `--fps <n>`, `--width <px>`, `--height <px>`, `--out-width <px>` (GIF and WebP only), `-f, --format <mp4|webm|gif|webp>`, `--poster`, `--audio <file>` (MP4 and WebM only; copied in as the audio track; any format ffmpeg reads), `--timeout <ms>`, `--allow-http-error`, `--root <dir>`. stdout: `Video written to: <path>`, and `Poster written to: <path>` with `--poster`.
 
 Exit codes: 0 video written; 2 usage or runtime error.
 
@@ -652,6 +655,7 @@ Things to know:
 | `CHROMIUM_MISSING` | same | Playwright's Chromium is not installed; `fix` is the install command |
 | `CHROMIUM_DEPS_MISSING` | same (not runtime-ux-audit) | Linux system libraries for Chromium are missing |
 | `FFMPEG_MISSING` | lib, html-to-video | ffmpeg is not on PATH |
+| `WEBP_ENCODER_MISSING` | html-to-video | The ffmpeg on PATH has no `libwebp_anim` encoder, which WebP output needs |
 | `PREFLIGHT_FAILED` | lib `runPreflight` | One or more checks failed |
 | `INPUT_NOT_FOUND` | accessibility-design-audit, runtime-ux-audit | The file, or the `root` directory, does not exist |
 | `INPUT_IS_DIRECTORY` | accessibility-design-audit | A directory was given instead of an HTML file |
