@@ -27,7 +27,7 @@ export const MANUAL_CRITERIA = Object.freeze([
     id: '2.4.11',
     name: 'Focus Not Obscured (Minimum)',
     level: 'AA',
-    check: 'Press Tab through the page and check that a sticky header, cookie banner or chat button never hides the whole focused element.',
+    check: 'Press Tab through the page and check that a sticky header, cookie banner or chat button never hides the whole focused element. `atelier ux <page> --dynamic` does this for up to 40 controls in a phone-sized window.',
   },
   {
     id: '2.5.7',

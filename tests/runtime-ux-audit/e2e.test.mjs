@@ -237,6 +237,9 @@ describe.skipIf(!chromiumAvailable)('dynamic audit of the realistic site (Chromi
     expect(loaf.nodes[0].location).toMatch(/^js\/cart\.js:\d+:\d+$/);
     const focus = res.raw.violations.find((v) => v.ruleId === `${PREFIX}focus-lost-after-close`);
     expect(focus.nodes[0]).toMatchObject({ selector: '#menu-btn', location: '(runtime)' });
+    // These buttons show on hover only.
+    const unseen = res.raw.violations.find((v) => v.ruleId === `${PREFIX}no-visible-focus-indicator`);
+    expect(unseen.nodes.map((n) => n.snippet)).toEqual(Array(3).fill('button "Quick view"'));
     expect(res.raw.rules.filter((r) => r.reason === 'dynamic-only')).toEqual([]);
   });
 

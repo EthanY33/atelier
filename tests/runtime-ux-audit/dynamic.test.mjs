@@ -18,7 +18,8 @@ import { emptyFacts, runDynamicPass } from '../../plugins/atelier/skills/runtime
 import { summarizeInteractions } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/inp.mjs';
 import { contentTypeFor, hasHiddenSegment, startServer } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/serve.mjs';
 import {
-  LAUNCH_OPTIONS, cleanEntries, cleanLoaf, cleanReflow, cleanSweep, cleanTextSpacing, errorMessage, freshLoad, probeReflow, probeTextSpacing,
+  LAUNCH_OPTIONS, cleanEntries, cleanKeyboard, cleanLoaf, cleanReflow, cleanSweep, cleanTextSpacing, errorMessage, freshLoad, probeKeyboard,
+  probeReflow, probeTextSpacing,
 } from '../../plugins/atelier/skills/runtime-ux-audit/dynamic/probes.mjs';
 import { launchUxChromium } from '../../plugins/atelier/skills/runtime-ux-audit/lib/browser.mjs';
 import { UxAuditError } from '../../plugins/atelier/skills/runtime-ux-audit/lib/errors.mjs';
@@ -314,6 +315,25 @@ describe('fact sanitizers', () => {
     for (const clean of [cleanReflow, cleanTextSpacing]) expect(() => clean(null)).toThrow(/no data/);
   });
 
+  it('cleanKeyboard keeps the contract shape and drops hostile values', () => {
+    const long = 'x'.repeat(5000);
+    const hidden = { selector: '#go', tag: 'a', text: 'Go', coveredBy: '#bar', opaque: true };
+    const plain = { selector: '#ok', tag: 'button', text: 'OK', seen: true };
+    expect(cleanKeyboard({
+      stops: 7.4,
+      obscured: [hidden, 'junk', { selector: long, tag: {}, text: long, coveredBy: 9, opaque: 'yes' }],
+      noIndicator: [plain, null, { seen: 1 }],
+    })).toEqual({
+      stops: 7,
+      obscured: [hidden, { selector: long.slice(0, 1000), tag: '', text: long.slice(0, 60), coveredBy: '', opaque: false }],
+      noIndicator: [plain, { selector: '', tag: '', text: '', seen: false }],
+    });
+    const many = cleanKeyboard({ stops: -1, obscured: Array(300).fill(hidden), noIndicator: Array(300).fill(plain) });
+    expect([many.stops, many.obscured.length, many.noIndicator.length]).toEqual([0, 200, 200]);
+    expect(cleanKeyboard({})).toEqual({ stops: 0, obscured: [], noIndicator: [] });
+    expect(() => cleanKeyboard(null)).toThrow(/no data/);
+  });
+
   it('cleanEntries validates numbers and caps the list', () => {
     const out = cleanEntries([
       ev(1, 'click', 10.5, 40, 12, 30, '#a'),
@@ -337,6 +357,7 @@ describe('fact sanitizers', () => {
     for (const fact of [
       sweep.interactive[0], sweep.repeatedGroups[0], sweep.viewTransitionNames[0], cleanReflow({ offenders: [raw] }).offenders[0],
       cleanTextSpacing({ clipped: [raw] }).clipped[0], cleanEntries([{ ...ev(1, 'click', 10, 40), ...raw }])[0],
+      cleanKeyboard({ obscured: [raw] }).obscured[0], cleanKeyboard({ noIndicator: [raw] }).noIndicator[0],
     ]) expect(fact.ignore).toEqual(['tap-target-under-minimum', '', long.slice(0, 1000)]);
     expect(cleanReflow({ offenders: [{ ignore: Array(50).fill('') }] }).offenders[0].ignore).toHaveLength(20);
     for (const ignore of [[], [7], 'all', null, undefined]) expect(cleanReflow({ offenders: [{ ignore }] }).offenders[0]).not.toHaveProperty('ignore');
@@ -378,7 +399,7 @@ describe('fact sanitizers', () => {
 
 describe('runDynamicPass without a browser', () => {
   it('returns all-null facts from emptyFacts()', () => {
-    expect(emptyFacts()).toEqual({ engine: null, profile: null, navigation: null, rendered: null, sweep: null, interactions: null, dialogs: null, bfcache: null, reflow: null, textSpacing: null, errors: [] });
+    expect(emptyFacts()).toEqual({ engine: null, profile: null, navigation: null, rendered: null, sweep: null, interactions: null, dialogs: null, bfcache: null, reflow: null, textSpacing: null, keyboard: null, errors: [] });
   });
 
   it('rejects inputs it cannot load', async () => {
@@ -603,11 +624,56 @@ describe('reflow probe without a browser', () => {
   });
 });
 
+describe('keyboard probe without a browser', () => {
+  /** A page whose in-page part gives these answers, one after each press. */
+  const fakePage = (visits) => {
+    const keys = [];
+    const answer = { start: () => undefined, visit: () => visits[keys.length - 1], results: () => ({ stops: 2, obscured: [], noIndicator: [] }) };
+    return {
+      keys,
+      bringToFront: async () => {},
+      keyboard: { press: async (key) => { keys.push(key); } },
+      evaluate: async (fn, name) => {
+        const value = answer[name]();
+        if (value instanceof Error) throw value;
+        return value;
+      },
+    };
+  };
+  const tabs = (n) => [...Array(n).fill('Tab'), ...Array(n).fill('Shift+Tab')];
+
+  it('presses Tab until focus is back where it has been, then Shift+Tab as often', async () => {
+    const page = fakePage([false, false, true, true, true, false]);
+    expect(await probeKeyboard(page, 40)).toEqual({ stops: 2, obscured: [], noIndicator: [] });
+    expect(page.keys).toEqual(tabs(3));
+  });
+
+  it('turns back at the limit', async () => {
+    const page = fakePage(Array(10).fill(false));
+    await probeKeyboard(page, 5);
+    expect(page.keys).toEqual(tabs(5));
+  });
+
+  it('drops the result when the page navigates, and passes any other error through', async () => {
+    const gone = 'the page navigated while the keyboard probe ran, so its result was dropped';
+    for (const [answer, message] of [
+      // A document the walk did not start in, and one that went away during the call.
+      [null, gone],
+      [new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation'), gone],
+      [new Error('page.evaluate: Target crashed'), 'page.evaluate: Target crashed'],
+    ]) {
+      const page = fakePage([false, answer]);
+      await expect(probeKeyboard(page, 5)).rejects.toThrow(message);
+      expect(page.keys).toEqual(['Tab', 'Tab']);
+    }
+  });
+});
+
 describe('browser init scripts', () => {
   const files = readdirSync(join(DYNAMIC_DIR, 'browser')).filter((f) => f.endsWith('.js'));
 
   it('never register unload, beforeunload or pagehide handlers (they would skew the bfcache probe)', () => {
-    expect(files.sort()).toEqual(['layout.js', 'observers.js', 'sweep.js']);
+    expect(files.sort()).toEqual(['keyboard.js', 'layout.js', 'observers.js', 'sweep.js']);
     for (const f of files) {
       const src = readFileSync(join(DYNAMIC_DIR, 'browser', f), 'utf8');
       expect(src, f).not.toMatch(/addEventListener\(\s*['"`](unload|beforeunload|pagehide)/);
@@ -991,10 +1057,10 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
   }, fn);
   const httpInput = (base, limits = {}) => ({
     page: { kind: 'http', url: `${base}/`, filePath: null, root: null },
-    limits: { settleMs: 100, maxTabs: 1, maxDialogTriggers: 1, ...limits },
+    limits: { settleMs: 100, maxTabs: 1, maxDialogTriggers: 1, maxKeyboardTabs: 1, ...limits },
   });
 
-  const PROBES = ['navigation', 'rendered', 'sweep', 'interactions', 'dialogs', 'bfcache', 'reflow', 'textSpacing'];
+  const PROBES = ['navigation', 'rendered', 'sweep', 'interactions', 'dialogs', 'bfcache', 'reflow', 'textSpacing', 'keyboard'];
   const refusedFor = (other) => `navigation to ${other} was refused: the dynamic pass only loads the audited origin; audit that URL directly if that was intended`;
 
   it('refuses a redirect to another origin instead of auditing that page', async () => {
@@ -1061,10 +1127,11 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(byProbe.dialogs).toContain('HTTP 503');
       expect(byProbe.bfcache).toContain('HTTP 503');
       expect(byProbe.reflow).toContain('HTTP 503');
+      expect(byProbe.keyboard).toContain('HTTP 503');
     });
   }, 120_000);
 
-  it('keeps the dialog and bfcache facts when only the load for the layout probes fails', async () => {
+  it('keeps the facts of the other probes when only the load for the layout probes fails', async () => {
     let documents = 0;
     await withServer((req, res) => {
       if (req.url !== '/') {
@@ -1073,8 +1140,8 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
         return;
       }
       documents += 1;
-      // The first three loads are for the sweep, the dialogs and the bfcache.
-      res.writeHead(documents > 3 ? 503 : 200, { 'content-type': 'text/html' });
+      // The first three loads are for the sweep, the dialogs and the bfcache, the last one is for the keyboard.
+      res.writeHead(documents === 4 ? 503 : 200, { 'content-type': 'text/html' });
       res.end('<!doctype html><meta name="viewport" content="width=device-width"><p>audited</p><button id="ok" type="button">OK</button>');
     }, async (base) => {
       const out = await runDynamicPass(httpInput(base));
@@ -1084,7 +1151,8 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(out.textSpacing).toBeNull();
       const message = 'the page answered Chromium with HTTP 503, so it was not probed';
       expect(out.errors).toEqual([{ probe: 'text-spacing', message }, { probe: 'reflow', message }]);
-      expect(documents).toBe(4);
+      expect(out.keyboard).toEqual({ stops: 1, obscured: [], noIndicator: [] });
+      expect(documents).toBe(5);
     });
   }, 120_000);
 
@@ -1108,7 +1176,8 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(out.bfcache).toEqual({ supported: true, restored: true, reasons: [] });
       expect(out.textSpacing).toEqual({ clipped: [] });
       expect(out.reflow).toMatchObject({ clientWidth: 320, scrollWidth: 320 });
-      expect(documents).toBe(4);
+      expect(out.keyboard).toEqual({ stops: 0, obscured: [], noIndicator: [] });
+      expect(documents).toBe(5);
     });
   }, 120_000);
 
@@ -1194,11 +1263,38 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(out.bfcache).toBeNull();
       expect(out.reflow).toBeNull();
       expect(out.textSpacing).toBeNull();
-      expect(out.errors.map((e) => e.probe)).toEqual(['interactions', 'dialogs', 'bfcache', 'text-spacing', 'reflow', 'navigate']);
+      expect(out.keyboard).toBeNull();
+      expect(out.errors.map((e) => e.probe)).toEqual(['interactions', 'dialogs', 'bfcache', 'text-spacing', 'reflow', 'keyboard', 'navigate']);
       expect(out.errors[0].message).toMatch(/^navigated-away: tapping #go left the page/);
-      expect(out.errors[5].message).toBe(refusedFor(other));
+      expect(out.errors[6].message).toBe(refusedFor(other));
       expect(JSON.stringify(out)).not.toContain('INTERNAL-TOKEN');
     }));
+  }, 120_000);
+
+  it('drops only the keyboard facts when the page reloads itself or tries to leave as a control gets focus', async () => {
+    const hits = [];
+    await otherOrigin(hits, async (other) => {
+      for (const [go, more] of [
+        ['location.reload()', []],
+        [`location.href = '${other}/on-focus'`, [{ probe: 'navigate', message: refusedFor(other) }]],
+      ]) {
+        await withServer((req, res) => {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<!doctype html><meta name="viewport" content="width=device-width"><title>t</title>'
+            + '<button id="open" type="button" aria-haspopup="dialog">Open</button><dialog id="d" aria-label="Notice"><p>Notice</p></dialog>'
+            + '<script>document.getElementById("open").addEventListener("click", () => document.getElementById("d").showModal());</script>'
+            + `<a href="/other" onfocus="${go}">Other</a>${'<p><a href="#x">Link</a></p>'.repeat(20)}`);
+        }, async (base) => {
+          // No Tab in the interaction probe, so that nothing but the walk gets to the link.
+          const out = await runDynamicPass(httpInput(base, { maxTabs: 0, maxTaps: 0, maxKeyboardTabs: 40 }));
+          expect(out.keyboard, go).toBeNull();
+          expect(out.errors, go).toEqual([{ probe: 'keyboard', message: 'the page navigated while the keyboard probe ran, so its result was dropped' }, ...more]);
+          expect(out.dialogs, go).toMatchObject([{ trigger: '#open', opened: true, closed: true, restoredToTrigger: true }]);
+          expect(out.bfcache, go).toEqual({ supported: true, restored: true, reasons: [] });
+        });
+      }
+    });
+    expect(hits).toEqual([]);
   }, 120_000);
 
   it('follows a same-origin redirect and leaves frames of other origins alone', async () => {
@@ -1238,7 +1334,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
   }, 120_000);
 });
 
-describe.skipIf(!chromiumAvailable)('layout probes in Chromium', () => {
+describe.skipIf(!chromiumAvailable)('layout and keyboard probes in Chromium', () => {
   const REFLOW = 'reflow-horizontal-scroll-at-320';
   const SPACING = 'text-spacing-clips-content';
   const VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">';
@@ -1258,7 +1354,7 @@ describe.skipIf(!chromiumAvailable)('layout probes in Chromium', () => {
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     browser = await launchUxChromium(LAUNCH_OPTIONS);
     page = await browser.newPage({ ...pluginRequire('playwright').devices['Pixel 7'] });
-    for (const f of ['observers.js', 'sweep.js', 'layout.js']) await page.addInitScript({ path: join(DYNAMIC_DIR, 'browser', f) });
+    for (const f of ['observers.js', 'sweep.js', 'layout.js', 'keyboard.js']) await page.addInitScript({ path: join(DYNAMIC_DIR, 'browser', f) });
   }, 120_000);
 
   afterAll(async () => {
@@ -1542,14 +1638,9 @@ describe.skipIf(!chromiumAvailable)('layout probes in Chromium', () => {
     });
     const res = await audit(join(DYNAMIC_FIXTURES, 'layout', 'index.html'));
     expect(res.raw.errors).toEqual([]);
-    const result = (id) => {
-      const full = `atelier/runtime-ux/${id}`;
-      const { status, suppressed } = res.raw.rules.find((r) => r.id === full);
-      return { status, suppressed, nodes: selectors(res.raw.violations.find((v) => v.ruleId === full)?.nodes ?? []) };
-    };
-    expect(result(REFLOW)).toEqual({ status: 'failed', suppressed: 1, nodes: ['#plans'] });
-    expect(result(SPACING)).toEqual({ status: 'failed', suppressed: 1, nodes: ['#total'] });
-    expect(result('tap-target-under-minimum')).toEqual({ status: 'failed', suppressed: 2, nodes: ['#back', '#forward'] });
+    expect(outcome(res, REFLOW)).toEqual({ status: 'failed', suppressed: 1, nodes: ['#plans'] });
+    expect(outcome(res, SPACING)).toEqual({ status: 'failed', suppressed: 1, nodes: ['#total'] });
+    expect(outcome(res, 'tap-target-under-minimum')).toEqual({ status: 'failed', suppressed: 2, nodes: ['#back', '#forward'] });
     expect(res.pass).toBe(false);
 
     for (const path of [join(REPO_ROOT, 'plugins', 'atelier', 'examples', 'page.html'), join(FIXTURES_DIR, 'e2e', 'clean', 'index.html')]) {
@@ -1559,6 +1650,224 @@ describe.skipIf(!chromiumAvailable)('layout probes in Chromium', () => {
       expect(clean.raw.incomplete, path).toEqual([]);
     }
   }, 120_000);
+
+  describe('keyboard focus', () => {
+    const OBSCURED = 'focus-obscured-by-fixed-element';
+    const INDICATOR = 'no-visible-focus-indicator';
+    const walkOf = async (...args) => {
+      await open(...args);
+      return probeKeyboard(page, 40);
+    };
+    const links = (n) => Array.from({ length: n }, (_, i) => `<p><a href="#x">Link ${i + 1}</a></p>`).join('');
+
+    // The screen is 839 px high. The bar covers the last 80 px and the link in them, and as the link is on screen already, focus does not scroll to it.
+    const LINK = '<div style="height: 780px"></div><a id="link" href="#x">Link</a><div style="height: 900px"></div>';
+    const BASE = 'body { margin: 0 } #link { display: block; height: 40px }';
+    const BAR = `${BASE} #bar { position: fixed; left: 0; right: 0; bottom: 0; height: 80px; background: #fff }`;
+
+    it('names the link that a fixed bar hides and the bar, and passes once scroll-padding keeps the link clear', async () => {
+      const facts = await walkOf(`${LINK}<div id="bar">Cookies</div>`, BAR);
+      expect(facts).toEqual({ stops: 1, obscured: [{ selector: '#link', tag: 'a', text: 'Link', coveredBy: '#bar', opaque: true }], noIndicator: [] });
+      const r = await judge(OBSCURED, { keyboard: facts });
+      expect(r).toMatchObject({ status: 'failed', incomplete: [], nodes: [{ selector: '#link', data: { coveredBy: '#bar' } }] });
+      expect(r.nodes[0].message).toContain('hidden behind #bar');
+
+      const clear = await walkOf(`${LINK}<div id="bar">Cookies</div>`, `${BAR} html { scroll-padding-bottom: 80px }`);
+      expect(clear).toEqual({ stops: 1, obscured: [], noIndicator: [] });
+      expect((await judge(OBSCURED, { keyboard: clear })).status).toBe('passed');
+    }, 60_000);
+
+    it('finds a link that a sticky header hides on the way back up, the same on a second run, and none with scroll-padding', async () => {
+      const body = `<header id="top">Shop</header>${links(30)}`;
+      const css = 'html { scroll-behavior: smooth } body { margin: 0 } #top { position: sticky; top: 0; height: 60px; background: #fff } p { margin: 0; height: 40px } a { display: block; height: 20px }';
+      const facts = await walkOf(body, css);
+      expect(facts).toMatchObject({ stops: 30, noIndicator: [] });
+      expect(facts.obscured.length).toBeGreaterThan(0);
+      for (const stop of facts.obscured) expect(stop).toMatchObject({ tag: 'a', coveredBy: '#top', opaque: true });
+      expect(await walkOf(body, css)).toEqual(facts);
+      expect(await walkOf(body, `${css} html { scroll-padding-top: 60px }`)).toEqual({ stops: 30, obscured: [], noIndicator: [] });
+
+      // The marker holds although a script gives the box around each link a class.
+      const reveal = '<script>addEventListener("focusin", (e) => e.target.parentElement.classList.add("is-visible"));</script>';
+      const marked = await walkOf(`${body.replaceAll('<a ', `<a data-atelier-ignore="${OBSCURED}" `)}${reveal}`, css);
+      expect(marked.obscured[0].selector).toMatch(/p\.is-visible/);
+      expect(await judge(OBSCURED, { keyboard: marked })).toMatchObject({ status: 'passed', suppressed: facts.obscured.length });
+    }, 60_000);
+
+    it('passes a link that shows in part or through a transparent layer, and asks for review behind a see-through one', async () => {
+      const gif = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+      const frame = (style) => `<iframe title="Chat" srcdoc="Chat" style="${style}"></iframe>`;
+      let half;
+      for (const [style, opaque, content = 'Cookies'] of [
+        ['height: 40px', null],
+        ['background: none', null],
+        ['opacity: 0', null],
+        ['background: linear-gradient(transparent, #fff)', false],
+        [`background: url(${gif})`, false],
+        ['opacity: 0.5', false],
+        ['background: rgb(255 255 255 / 0.5)', false],
+        ['background: rgb(255 255 255 / 0.9)', true],
+        ['background: linear-gradient(gold, #fff)', true],
+        // No script can tell whether a picture or a frame is see-through.
+        ['background: none', false, `<img src="${gif}" alt="">`],
+        ['background: none', false, '<canvas></canvas>'],
+        ['background: none', false, '<video></video>'],
+        ['background: none', false, frame('')],
+        ['background: none', true, frame('background: #fff')],
+      ]) {
+        const facts = await walkOf(`${LINK}<div id="bar">${content}</div>`, `${BAR} #bar { ${style} } #bar > * { display: block; width: 100%; height: 100%; border: 0 }`);
+        expect(facts.obscured.map((o) => [o.selector, o.coveredBy, o.opaque]), `${style}, ${content}`).toEqual(opaque === null ? [] : [['#link', '#bar', opaque]]);
+        if (style.includes('/ 0.5')) half = facts;
+      }
+      expect(await judge(OBSCURED, { keyboard: half })).toMatchObject({ status: 'incomplete', nodes: [], incomplete: [{ selector: '#link' }] });
+      const res = await auditRuntimeUx({
+        url: page.url(), dynamic: true, dynamicImpl: async () => ({ ...emptyFacts(), keyboard: half }), areas: ['panels'], write: false, brand: null, timestamp: FIXED_TS,
+      });
+      expect(res.raw.incomplete.map((v) => v.ruleId)).toEqual([`atelier/runtime-ux/${OBSCURED}`]);
+      expect(res.pass).toBe(true);
+    }, 60_000);
+
+    it('finds a cover in a shadow root, and looks at what a link holds as well as at its own box', async () => {
+      const icon = '<svg width="24" height="24"><rect width="24" height="24"/></svg>';
+      const bar = '<div id="bar">Cookies</div>';
+      for (const [body, css, expected] of [
+        // The host gives the cover its name.
+        [`${LINK}<x-bar id="host"></x-bar><script>document.getElementById("host").attachShadow({ mode: "open" }).innerHTML`
+          + ' = "<div style=\'position: fixed; left: 0; right: 0; bottom: 0; height: 80px; background: #fff\'>Cookies</div>";</script>', BASE, [['#link', '#host']]],
+        // The box of a link around an icon can have no height, and the box of one around a tall picture is only a line of text high.
+        [`<div style="height: 780px"></div><a id="icon" href="#x">${icon}</a>${bar}`, `${BAR} #icon { font-size: 0; line-height: 0 }`, [['#icon', '#bar']]],
+        [`<div style="height: 600px"></div><a id="tall" href="#x"><svg width="24" height="220"><rect width="24" height="220"/></svg></a>${bar}`, BAR, []],
+        [`<div style="height: 900px"></div><div id="bar"><a id="in" href="#x">In the bar</a></div>`, BAR, []],
+      ]) {
+        const facts = await walkOf(body, css);
+        expect(facts.stops, body).toBe(1);
+        expect(facts.obscured.map((o) => [o.selector, o.coveredBy]), body).toEqual(expected);
+      }
+    }, 60_000);
+
+    it('lists each control in an open shadow root, although they share the selector of its host', async () => {
+      const facts = await walkOf('<x-tools id="tools"></x-tools><script>document.getElementById("tools").attachShadow({ mode: "open" }).innerHTML'
+        + ' = "<style>button:focus { outline: none }</style><button>Save</button> <button>Delete</button>";</script>');
+      expect(facts).toMatchObject({ stops: 2, obscured: [] });
+      const r = await judge(INDICATOR, { keyboard: facts });
+      expect(r.nodes.map((n) => [n.selector, n.snippet])).toEqual([['#tools', 'button "Save"'], ['#tools', 'button "Delete"']]);
+    }, 60_000);
+
+    it('flags a button whose focus shows nowhere, and none of the usual ways to show it', async () => {
+      const buttons = ['plain', 'clear', 'empty', 'hand', 'outline', 'ring', 'fill', 'after', 'late'];
+      const facts = await walkOf(
+        buttons.map((id) => `<p><button id="${id}">Save</button></p>`).join('')
+        + '<div class="group"><button id="inside">Save</button></div><p><input type="checkbox" id="check"><label for="check">News</label></p>',
+        `*:focus { outline: none }
+        #clear:focus { outline: 3px solid transparent } #empty:focus { box-shadow: 0 0 0 0 blue, 0 0 #0000 } #hand:focus { cursor: help }
+        #outline:focus-visible { outline: 2px solid blue } #ring:focus { box-shadow: 0 0 0 3px blue } #fill:focus { background: gold }
+        #after:focus::after { content: ""; position: absolute; border: 1px solid blue }
+        #late { transition: box-shadow 2s 5s } #late:focus { box-shadow: 0 0 0 3px blue }
+        .group:focus-within { background: gold } #check:focus + label { color: red }`,
+        // The transitions are stopped under a CSP without inline styles too.
+        { headers: { 'content-security-policy': "style-src 'self'" } },
+      );
+      expect(facts).toMatchObject({ stops: 11, obscured: [] });
+      const r = await judge(INDICATOR, { keyboard: facts });
+      expect(selectors(r.nodes)).toEqual(['#plain', '#clear', '#empty', '#hand']);
+      for (const node of r.nodes) expect(node.message).toMatch(/^Nothing on it or next to it changes/);
+
+      // The ring of the control that gets focus next says nothing about this one.
+      const card = await walkOf('<div id="card" tabindex="0">Card <button>Open</button></div>', '#card:focus { outline: none }');
+      expect(selectors(card.noIndicator)).toEqual(['#card']);
+    }, 60_000);
+
+    it('says so when the control itself is out of sight', async () => {
+      const box = (id) => `<p><input type="checkbox" id="${id}"> <span>Box</span></p>`;
+      const facts = await walkOf(
+        `<a id="skip" href="#x">Skip</a><nav id="menu"><a id="home" href="#x">Home</a></nav>${box('news')}${box('sale')}<p><a href="#x">Link</a></p>`,
+        '#skip { position: absolute; top: -40px } #skip:focus { top: 0 } #menu { position: fixed; top: 0; right: 0; width: 200px; transform: translateX(100%) }'
+        + 'input { position: absolute; opacity: 0 } #sale:focus + span { outline: 2px solid blue }',
+      );
+      expect(facts).toMatchObject({ stops: 5, obscured: [] });
+      const r = await judge(INDICATOR, { keyboard: facts });
+      expect(selectors(r.nodes)).toEqual(['#home', '#news']);
+      for (const node of r.nodes) expect(node.message).toMatch(/^It cannot be seen when it gets keyboard focus/);
+    }, 60_000);
+
+    it('counts a control that a page hides from view as out of sight, and not as hidden behind the header it scrolls under', async () => {
+      const css = 'body { margin: 0 } #top { position: sticky; top: 0; height: 60px; background: #fff } p { margin: 0; height: 83px } '
+        + '.gone { position: absolute; width: 1px; height: 1px; overflow: hidden; padding: 0; border: 0 } .cut { width: 2px; height: 2px; overflow: hidden } '
+        + '.check { position: absolute; clip: rect(0 0 0 0); pointer-events: none }';
+      for (const control of [
+        '<button class="gone">Copy</button>', '<button class="gone"><span>Copy</span></button>',
+        '<button class="gone"><svg width="24" height="24" style="pointer-events: none"><rect width="24" height="24"/></svg></button>',
+        // Itself as large as ever, with a pixel left of it.
+        '<div class="cut"><input type="file"></div>',
+        '<input type="checkbox" class="check">',
+      ]) {
+        const facts = await walkOf(`<header id="top">Shop</header>${`<p>${control}</p>`.repeat(15)}`, css);
+        expect(facts, control).toMatchObject({ stops: 15, obscured: [] });
+        expect(facts.noIndicator.map((stop) => stop.seen), control).toEqual(Array(15).fill(false));
+      }
+
+      // Not these: round, turned, clicked through, in an svg, or in part in a box that cuts off the rest.
+      const seen = await walkOf(
+        '<button class="round">1</button><button class="turned">2</button><button class="through">3</button>'
+        + '<svg width="50" height="50"><a href="#x"><circle cx="25" cy="25" r="20" fill="none" stroke="#000"/></a></svg>'
+        + '<div class="strip"><button class="round">4</button></div>',
+        '*:focus { outline: none } button { display: block; margin: 20px; width: 60px; height: 60px } .round { border-radius: 50% } .turned { transform: rotate(45deg) } '
+        + '.through { pointer-events: none } .strip { overflow: clip; width: 40px }',
+      );
+      expect(seen.noIndicator.map((stop) => [stop.tag, stop.text, stop.seen])).toEqual([['button', '1', true], ['button', '2', true], ['button', '3', true], ['a', '', true], ['button', '4', true]]);
+    }, 60_000);
+
+    it('looks at all of a page that is wider than the screen, which moves along with focus', async () => {
+      const facts = await walkOf(`<table><tr>${'<td><a href="#x">Column</a></td>'.repeat(12)}</tr></table>`, 'td { padding: 0 20px } a:focus { outline: 3px solid red }');
+      expect(facts).toEqual({ stops: 12, obscured: [], noIndicator: [] });
+    }, 60_000);
+
+    it('does not judge controls that show focus themselves, that no script can look into or that have nothing to see', async () => {
+      const facts = await walkOf(
+        '<p><input id="name"></p><p><textarea></textarea></p><p><input type="date"></p><p><input type="range"></p><div contenteditable>Text</div>'
+        + '<p><iframe title="Map" srcdoc="<a href=\'#x\'>One</a> <a href=\'#x\'>Two</a>"></iframe></p><p><x-field tabindex="0"></x-field></p>'
+        + '<p><a href="#x"></a></p><p><span tabindex="0" aria-hidden="true">End of a focus trap</span></p>'
+        + '<script>document.querySelector("x-field").attachShadow({ mode: "closed" }).innerHTML = "<b>Field</b>";</script>',
+        '*:focus { outline: none }',
+      );
+      expect(facts).toEqual({ stops: 9, obscured: [], noIndicator: [] });
+    }, 60_000);
+
+    it('ends the same way every time, and does nothing on a page without controls', async () => {
+      // Focus leaves the page at the end of each walk. The browser window, which gets it, hands it straight back every few times.
+      const runs = [];
+      for (let i = 0; i < 6; i++) {
+        await open(links(5));
+        runs.push(await probeKeyboard(page, 3));
+      }
+      expect(runs[0]).toMatchObject({ obscured: [], noIndicator: [] });
+      expect(runs).toEqual(Array(6).fill(runs[0]));
+
+      const none = await walkOf('<p>Text</p>');
+      expect(none).toEqual({ stops: 0, obscured: [], noIndicator: [] });
+      for (const id of [OBSCURED, INDICATOR]) expect((await judge(id, { keyboard: none })).status, id).toBe('notApplicable');
+    }, 60_000);
+
+    it('reaches the report through the whole audit, except where data-atelier-ignore says not to', async () => {
+      const audit = (url) => auditRuntimeUx({
+        url, dynamic: true, areas: ['panels'], write: false, brand: null, timestamp: FIXED_TS,
+        dynamicLimits: { settleMs: 100, maxTabs: 1, maxTaps: 1, maxDialogTriggers: 1 },
+      });
+      const found = await audit(join(DYNAMIC_FIXTURES, 'keyboard', 'index.html'));
+      expect(found.raw.errors).toEqual([]);
+      expect(outcome(found, OBSCURED)).toEqual({ status: 'failed', suppressed: 1, nodes: ['#terms'] });
+      expect(outcome(found, INDICATOR)).toEqual({ status: 'failed', suppressed: 1, nodes: ['#save'] });
+      expect(found.pass).toBe(false);
+
+      // Two pages with nothing to find, the second one with a fixed bar at the bottom.
+      for (const path of [join(REPO_ROOT, 'plugins', 'atelier', 'examples', 'page.html'), join(FIXTURES_DIR, 'e2e', 'clean', 'index.html')]) {
+        const clean = await audit(path);
+        expect(clean.raw.errors, path).toEqual([]);
+        for (const id of [OBSCURED, INDICATOR]) expect(outcome(clean, id), `${id} on ${path}`).toMatchObject({ status: 'passed', nodes: [] });
+        expect(clean.raw.incomplete.map((v) => v.ruleId), path).not.toContain(`atelier/runtime-ux/${OBSCURED}`);
+      }
+    }, 120_000);
+  });
 });
 
 describe('rendered DOM depth', () => {

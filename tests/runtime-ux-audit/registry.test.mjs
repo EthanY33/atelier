@@ -58,9 +58,10 @@ const DESIGN_HEADLINES = {
 
 // Rules the design ships without a headline group (INP est. has its own cell).
 const NO_HEADLINE = [
-  'anchor-name-no-supports', 'carousel-no-scroll-snap', 'fixed-max-height-no-overflow', 'framework-hydration-on-static-page',
-  'hover-only-affordance', 'inp-estimate-over-budget', 'missing-content-visibility', 'modal-no-overscroll-behavior',
-  'reflow-horizontal-scroll-at-320', 'stale-inset-area', 'text-spacing-clips-content', 'webkit-overflow-scrolling-touch',
+  'anchor-name-no-supports', 'carousel-no-scroll-snap', 'fixed-max-height-no-overflow', 'focus-obscured-by-fixed-element',
+  'framework-hydration-on-static-page', 'hover-only-affordance', 'inp-estimate-over-budget', 'missing-content-visibility',
+  'modal-no-overscroll-behavior', 'no-visible-focus-indicator', 'reflow-horizontal-scroll-at-320', 'stale-inset-area',
+  'text-spacing-clips-content', 'webkit-overflow-scrolling-touch',
 ];
 
 const DEFERRED = [
@@ -68,14 +69,17 @@ const DEFERRED = [
   'video-missing-gpu-hint-in-modal', 'tap-targets-spacing-under-24', 'missing-touch-action-manipulation',
   'pwa-manifest-no-display-override', 'sw-no-fetch-handler',
 ];
-const ADDED = ['no-sync-xhr', 'viewport-meta-missing', 'reflow-horizontal-scroll-at-320', 'text-spacing-clips-content'];
+const ADDED = [
+  'no-sync-xhr', 'viewport-meta-missing', 'reflow-horizontal-scroll-at-320', 'text-spacing-clips-content',
+  'focus-obscured-by-fixed-element', 'no-visible-focus-indicator',
+];
 
 describe('rule registry', () => {
-  it('ships 67 rules with unique ids: 11 transitions, 13 inp, 24 panels, 19 mobile', () => {
+  it('ships 69 rules with unique ids: 11 transitions, 13 inp, 26 panels, 19 mobile', () => {
     const ids = RULES.map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.length).toBe(67);
-    expect(AREAS.map((a) => RULES.filter((r) => r.area === a).length)).toEqual([11, 13, 24, 19]);
+    expect(ids.length).toBe(69);
+    expect(AREAS.map((a) => RULES.filter((r) => r.area === a).length)).toEqual([11, 13, 26, 19]);
   });
 
   it('keeps the deferred rules out and ships the added ones', () => {
@@ -105,6 +109,8 @@ describe('data-atelier-ignore on a runtime finding', () => {
     ['focus-lost-after-close', 'panels/facts/dialogs.json', (facts) => facts.dialogs[0]],
     ['reflow-horizontal-scroll-at-320', 'mobile/facts/layout.json', (facts) => facts.reflow.offenders[1]],
     ['text-spacing-clips-content', 'mobile/facts/layout.json', (facts) => facts.textSpacing.clipped[0]],
+    ['focus-obscured-by-fixed-element', 'panels/facts/keyboard.json', (facts) => facts.keyboard.obscured[0]],
+    ['no-visible-focus-indicator', 'panels/facts/keyboard.json', (facts) => facts.keyboard.noIndicator[0]],
   ];
 
   it.each(REPORTED)('leaves the element out of %s', async (id, fixture, elementIn) => {

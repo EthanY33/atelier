@@ -219,5 +219,5 @@ None.
 ## Coverage
 
 - Resources: 1 document, 2 stylesheets, 2 scripts parsed; skipped: none; failed: none
-- Rules: 24 total; 23 failed, 0 incomplete, 0 passed, 0 not applicable, 1 skipped (dynamic only), 0 ignored, 0 errors
+- Rules: 26 total; 23 failed, 0 incomplete, 0 passed, 0 not applicable, 3 skipped (dynamic only), 0 ignored, 0 errors
 - Suppressed instances: 2

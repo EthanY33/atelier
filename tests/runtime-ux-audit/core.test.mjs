@@ -193,6 +193,10 @@ describe('runner', () => {
     expect(long.nodes[0].message).toHaveLength(200);
     expect(long.nodes[0].message.endsWith('...')).toBe(true);
     expect(long.nodes[0].data).toEqual({ list: [1.5, 'x'], n: 1.235, nil: null });
+
+    // What a page shows out of one shadow tree has one selector, that of the host.
+    const shadow = mk('r-shadow', (c) => ['Save', 'Delete', 'Save'].map((snippet) => ({ node: c.ref.dynamic({ selector: 'x-tools', snippet }), message: 'm' })), { phase: 'dynamic' });
+    expect(runRule(shadow, await contextFor(site, { dynamic: { errors: [] } })).nodes.map((n) => n.snippet)).toEqual(['Save', 'Delete']);
   });
 
   it('re-runs rendered rules on ctx.rendered and drops nodes already seen', async () => {
@@ -510,7 +514,7 @@ describe('dynamic reporting (synthetic facts, no browser)', () => {
     expect(input.page.filePath.endsWith('index.html')).toBe(true);
     expect(input.page.root).toBeTruthy();
     expect(input.toDisplay(new URL('js/app.js', input.page.url).href)).toBe('js/app.js');
-    expect(input.limits).toEqual({ navigationTimeoutMs: 30000, dynamicTimeoutMs: 90000, settleMs: 1000, maxTabs: 12, maxTaps: 12, maxDialogTriggers: 5, maxInteractive: 500 });
+    expect(input.limits).toEqual({ navigationTimeoutMs: 30000, dynamicTimeoutMs: 90000, settleMs: 1000, maxTabs: 12, maxTaps: 12, maxDialogTriggers: 5, maxInteractive: 500, maxKeyboardTabs: 40 });
     expect(input.budgets.minTapPx).toBe(44);
     expect(typeof input.launch).toBe('function');
     expect(res.metrics.inpP75Ms).toBe(288);

@@ -5,8 +5,8 @@
  * runDynamicPass({ page: { kind, url, filePath, root }, toDisplay, budgets,
  * limits, launch, allowOrigins }) resolves to DynamicFacts:
  *   engine, profile, navigation, rendered, sweep, interactions, dialogs,
- *   bfcache, textSpacing, reflow (each null when its probe did not run or
- *   failed), errors[].
+ *   bfcache, textSpacing, reflow, keyboard (each null when its probe did not
+ *   run or failed), errors[].
  *
  * Sequence (each step isolated; a failure becomes errors[] and later steps
  * still run; a global dynamicTimeoutMs deadline skips what is left):
@@ -19,6 +19,8 @@
  *   7. bfcache    about:blank and back; restored or notRestoredReasons
  *   8. text-spacing  fresh load: what the WCAG text spacing cuts off
  *   9. reflow     same load, laid out 320 CSS px wide: what makes the page wider than that
+ *  10. keyboard   fresh load: Tab through the page and back; what hides the control
+ *                 that has focus, and which controls do not show that they have it
  * A launch failure (Chromium or Playwright missing) is thrown, not recorded.
  * For local inputs Chromium runs behind a deny-by-default proxy that forwards
  * only to the loopback server and the allowOrigins origins, with no WebRTC
@@ -35,8 +37,8 @@ import { createPageUrls } from '../lib/url.mjs';
 import { launchUxChromium } from '../lib/browser.mjs';
 import { startServer } from './serve.mjs';
 import {
-  CPU_THROTTLE, DEVICE, LAUNCH_OPTIONS, cleanSweep, doubleRaf, errorMessage, freshLoad, probeBfcache, probeDialogs, probeReflow,
-  probeTextSpacing, runInteractions,
+  CPU_THROTTLE, DEVICE, LAUNCH_OPTIONS, cleanSweep, doubleRaf, errorMessage, freshLoad, probeBfcache, probeDialogs, probeKeyboard,
+  probeReflow, probeTextSpacing, runInteractions,
 } from './probes.mjs';
 
 export { summarizeInteractions } from './inp.mjs';
@@ -44,6 +46,7 @@ export { summarizeInteractions } from './inp.mjs';
 const OBSERVERS_JS = fileURLToPath(new URL('./browser/observers.js', import.meta.url));
 const SWEEP_JS = fileURLToPath(new URL('./browser/sweep.js', import.meta.url));
 const LAYOUT_JS = fileURLToPath(new URL('./browser/layout.js', import.meta.url));
+const KEYBOARD_JS = fileURLToPath(new URL('./browser/keyboard.js', import.meta.url));
 const MAX_RENDERED_CHARS = 10 * 1024 * 1024;
 const CLOSE_WAIT_MS = 15_000;
 const TIMEOUT = Symbol('dynamic-timeout');
@@ -70,6 +73,7 @@ export function emptyFacts() {
     bfcache: null,
     textSpacing: null,
     reflow: null,
+    keyboard: null,
     errors: [],
   };
 }
@@ -440,6 +444,7 @@ export async function runDynamicPass(input = {}) {
       await page.addInitScript({ path: OBSERVERS_JS });
       await page.addInitScript({ path: SWEEP_JS });
       await page.addInitScript({ path: LAYOUT_JS });
+      await page.addInitScript({ path: KEYBOARD_JS });
       if (!server) refusedOrigins = await pinMainFrame(context, page, targetOrigin);
       return {
         page,
@@ -550,17 +555,22 @@ export async function runDynamicPass(input = {}) {
       // spacing goes first: it compares two layouts of the page, and scripts
       // that answer a resize late would change it in between.
       let loaded = null;
-      const layoutStep = (probe, measure) => step(probe, async () => {
+      const pageStep = (probe, measure) => step(probe, async () => {
         await (loaded ??= freshLoad(page, targetUrl).then(networkIdle));
         onAuditedDocument();
         const value = await measure(page);
         onAuditedDocument();
         return value;
       });
-      const textSpacing = await layoutStep('text-spacing', probeTextSpacing);
+      const textSpacing = await pageStep('text-spacing', probeTextSpacing);
       if (textSpacing) facts.textSpacing = textSpacing.value;
-      const reflow = await layoutStep('reflow', probeReflow);
+      const reflow = await pageStep('reflow', probeReflow);
       if (reflow) facts.reflow = reflow.value;
+      // The walk starts on a page that nothing has resized or scrolled. It can take
+      // several seconds, so it goes last: a page that runs out of time loses only this.
+      loaded = null;
+      const keyboard = await pageStep('keyboard', () => probeKeyboard(page, limits.maxKeyboardTabs));
+      if (keyboard) facts.keyboard = keyboard.value;
     }
     if (expired) noteTimeout();
     noteBlocked();

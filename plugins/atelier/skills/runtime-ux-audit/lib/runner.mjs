@@ -86,7 +86,9 @@ function dedupeSort(nodes) {
   const seen = new Set();
   const unique = [];
   for (const n of nodes) {
-    const key = `${n.selector}\u0000${n.location}\u0000${n.message ?? ''}`;
+    // The controls in a shadow tree all have the selector of its host; the snippet tells them apart.
+    const what = n.order === ORDER_RUNTIME ? n.snippet : '';
+    const key = `${n.selector}\u0000${n.location}\u0000${n.message ?? ''}\u0000${what}`;
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(n);

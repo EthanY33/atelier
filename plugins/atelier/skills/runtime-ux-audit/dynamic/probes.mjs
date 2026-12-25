@@ -1,7 +1,7 @@
 /**
  * Probes for the dynamic pass: interactions (INP and LoAF), dialog focus,
- * bfcache, reflow and text spacing, plus the sanitizers that turn
- * page-supplied data into DynamicFacts.
+ * bfcache, reflow, text spacing and keyboard focus, plus the sanitizers that
+ * turn page-supplied data into DynamicFacts.
  *
  * Everything read back from the page is untrusted: page code runs in the same
  * realm as the init scripts, so every value is type-checked, capped and
@@ -36,8 +36,8 @@ const BLANK_WAIT_MS = 500;
 const WENT_AWAY = /net::ERR_ABORTED|interrupted by another navigation|context was destroyed/;
 /** SC 1.4.10 asks for 320 x 256 CSS px: a 1280 x 1024 window at 400% zoom. */
 const REFLOW_VIEWPORT = Object.freeze({ width: 320, height: 256 });
-/** Far more than a report shows: data-atelier-ignore applies later, and ignored boxes must not crowd out the rest. */
-const MAX_LAYOUT_BOXES = 200;
+/** Far more than a report shows: data-atelier-ignore applies later, and ignored elements must not crowd out the rest. */
+const MAX_LISTED = 200;
 const SETTLE_POLL_MS = 100;
 const SETTLE_POLLS = 10;
 
@@ -116,7 +116,7 @@ export function cleanReflow(raw) {
     scrollWidth: px(raw.scrollWidth),
     vertical: raw.vertical === true,
     clipped: raw.clipped === true,
-    offenders: arr(raw.offenders).filter(isObj).slice(0, MAX_LAYOUT_BOXES).map((o) => ({
+    offenders: arr(raw.offenders).filter(isObj).slice(0, MAX_LISTED).map((o) => ({
       selector: str(o.selector) ?? '',
       tag: str(o.tag, 64) ?? '',
       widthPx: px(o.width),
@@ -132,7 +132,7 @@ export function cleanReflow(raw) {
 export function cleanTextSpacing(raw) {
   if (!isObj(raw)) throw new Error('the text spacing probe returned no data');
   return {
-    clipped: arr(raw.clipped).filter(isObj).slice(0, MAX_LAYOUT_BOXES).map((b) => ({
+    clipped: arr(raw.clipped).filter(isObj).slice(0, MAX_LISTED).map((b) => ({
       selector: str(b.selector) ?? '',
       tag: str(b.tag, 64) ?? '',
       text: str(b.text, 60) ?? '',
@@ -141,6 +141,23 @@ export function cleanTextSpacing(raw) {
       cutBefore: b.cutBefore === true,
       ...marks(b),
     })),
+  };
+}
+
+/** Validate the object window.__atelierKeyboard.results() returned. */
+export function cleanKeyboard(raw) {
+  if (!isObj(raw)) throw new Error('the keyboard probe returned no data');
+  const list = (stops, rest) => arr(stops).filter(isObj).slice(0, MAX_LISTED).map((s) => ({
+    selector: str(s.selector) ?? '',
+    tag: str(s.tag, 64) ?? '',
+    text: str(s.text, 60) ?? '',
+    ...rest(s),
+    ...marks(s),
+  }));
+  return {
+    stops: px(raw.stops),
+    obscured: list(raw.obscured, (s) => ({ coveredBy: str(s.coveredBy) ?? '', opaque: s.opaque === true })),
+    noIndicator: list(raw.noIndicator, (s) => ({ seen: s.seen === true })),
   };
 }
 
@@ -550,4 +567,36 @@ export async function probeReflow(page) {
  */
 export async function probeTextSpacing(page) {
   return cleanTextSpacing(await page.evaluate(() => window.__atelierLayout.spacing()));
+}
+
+/**
+ * Keyboard probe: press Tab until focus is back where it has been, at most
+ * maxTabs times, then Shift+Tab as many times. Both ways are needed: Chromium
+ * moves a control that is off screen to the middle of it, so Tab hardly ever
+ * ends under a sticky header, and Shift+Tab does. Returns
+ * DynamicFacts.keyboard.
+ * @param {import('playwright').Page} page - already on the target
+ * @param {number} maxTabs
+ */
+export async function probeKeyboard(page, maxTabs) {
+  const call = async (name) => {
+    // The document can go away under the call, or another one can be there already: a new load, or an error page.
+    const value = await page.evaluate((fn) => (window.__atelierKeyboard ? window.__atelierKeyboard[fn]() : null), name).catch((err) => {
+      if (/context was destroyed/.test(err.message)) return null;
+      throw err;
+    });
+    if (value === null) throw new Error('the page navigated while the keyboard probe ran, so its result was dropped');
+    return value;
+  };
+  const press = async (key) => {
+    // After the last control the browser window takes focus, and now and then it hands it straight back.
+    await page.bringToFront();
+    await page.keyboard.press(key);
+    return call('visit');
+  };
+  await call('start');
+  let presses = 0;
+  for (let back = false; !back && presses < maxTabs; presses++) back = await press('Tab');
+  for (let i = 0; i < presses; i++) await press('Shift+Tab');
+  return cleanKeyboard(await call('results'));
 }

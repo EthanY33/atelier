@@ -404,6 +404,13 @@
       "reason": "dynamic-only"
     },
     {
+      "id": "atelier/runtime-ux/focus-obscured-by-fixed-element",
+      "area": "panels",
+      "severity": "serious",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
       "id": "atelier/runtime-ux/focus-trap-library-near-dialog",
       "area": "panels",
       "severity": "minor",
@@ -527,6 +534,13 @@
       "area": "transitions",
       "severity": "critical",
       "status": "failed"
+    },
+    {
+      "id": "atelier/runtime-ux/no-visible-focus-indicator",
+      "area": "panels",
+      "severity": "moderate",
+      "status": "skipped",
+      "reason": "dynamic-only"
     },
     {
       "id": "atelier/runtime-ux/non-passive-scroll-listener",

@@ -945,6 +945,8 @@ describe('report helpers', () => {
           ['3.3.7', 'A'],
           ['3.3.8', 'AA'],
         ]);
+        // runtime-ux-audit has a probe for the first one.
+        expect(items[0]).toContain('`atelier ux <page> --dynamic`');
       }
       expect(report({ ...info, tags: DEFAULT_TAGS })).not.toContain('Not covered by automated checks');
     }

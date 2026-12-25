@@ -10,8 +10,9 @@
  *     page (tap candidates, dialog triggers, open-surface tracking, focus,
  *     the Event Timing and LoAF harvest, and the bfcache state after a back
  *     navigation).
+ *   window.__atelierLabel(el) -> the text of an element, else its name, for keyboard.js
  *
- * Nothing here mutates the page. Both globals are non-enumerable.
+ * Nothing here mutates the page. The globals are non-enumerable.
  */
 (() => {
   'use strict';
@@ -120,6 +121,8 @@
     if (!text) text = collapse(attr(el, 'title'));
     return cap(text, 60);
   }
+
+  hidden('__atelierLabel', labelOf);
 
   function docRect(el, sx, sy) {
     const r = rectOf.call(el);
