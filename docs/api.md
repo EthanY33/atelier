@@ -51,7 +51,7 @@ Importing a skill never starts its CLI, including under `node -e`.
 | Exit code | Meaning |
 |---|---|
 | `0` | Success. For audits: no critical or serious findings, by default. |
-| `1` | Audits: critical or serious findings, by default; `--fail-on` changes which ones count, and `--baseline` leaves out the known ones. `atelier brand validate`: schema errors. `atelier doctor`: a check failed. |
+| `1` | Audits: critical or serious findings, by default; `--fail-on` changes which ones count, and `--baseline` leaves out the known ones. `atelier brand validate`: schema errors. `atelier tokens --check`: a stale or missing token file. `atelier doctor`: a check failed. |
 | `2` | Usage error, or the command could not run: missing input, missing prerequisite, invalid brand.json, runtime failure. |
 
 ## The atelier CLI
@@ -129,7 +129,7 @@ Exit codes: 0 success; 1 `validate` found errors (including malformed JSON); 2 u
 
 ## design-token-sync
 
-`skills/design-token-sync/index.mjs`, CLI `atelier tokens`. Reads `palette`, `typography`, `motion.duration`, `motion.easing` and `surfaces.radius` from brand.json and writes token files. It never reads its outputs back and never calls Figma.
+`skills/design-token-sync/index.mjs`, CLI `atelier tokens`. Reads `palette`, `typography`, `motion.duration`, `motion.easing` and `surfaces.radius` from brand.json and writes token files. It reads its outputs back only to compare them (`checkTokens`, `--check`) and never calls Figma.
 
 ### Exports
 
@@ -143,6 +143,7 @@ Exit codes: 0 success; 1 `validate` found errors (including malformed JSON); 2 u
   | `onWarning` | print to stderr | `(message: string) => void`; called once per `motion.easing` value that is left out of the files |
 
   Throws the brand-memory codes, a `TypeError` for an empty or unknown target or an `onWarning` that is not a function, or `DEPS_MISSING`.
+- `checkTokens(opts?): Promise<{ stale: string[], missing: string[] }>`. Compares the files on disk with the ones `syncTokens` would write now. Takes `projectRoot`, `outDir` and `targets` with the same defaults; pass the values the files were generated with. Writes nothing and does not create `outDir`. `stale` holds the files whose text differs and `missing` the files that do not exist, as absolute paths in the order above. CRLF line endings and a byte order mark do not count as a difference. A skipped easing is not reported. Throws what `syncTokens` throws, and an `Error` for a path that exists but cannot be read, such as a directory.
 - `emitCss(cfg)`, `emitTailwind(cfg)`, `emitDts(cfg)`, `emitJs(cfg)`, `emitFigmaVariables(cfg)`: each takes a brand config object and returns the file content as a string, with no I/O. They throw a `TypeError` for a palette value that is not a CSS color, or a duration or radius that is not a number with a unit (brand.json only allows hex colors and such numbers, so this only happens with a hand-built config). An easing that is not a CSS easing keyword, or `cubic-bezier()`, `steps()` or `linear()` with plain arguments, is left out, never thrown, because brand.json accepts any string there.
 - `TARGETS: readonly string[]`. `['css', 'tailwind', 'dts', 'figma']`.
 - `parseTargets(targets?: string | string[]): Set<string>`. Normalizes a target list; `undefined` means all. Throws a `TypeError` for an empty or unknown target.
@@ -151,10 +152,12 @@ Exit codes: 0 success; 1 `validate` found errors (including malformed JSON); 2 u
 ### CLI
 
 ```
-atelier tokens [projectRoot] [--root <dir>] [--out <dir>] [--targets css,tailwind,dts,figma]
+atelier tokens [projectRoot] [--root <dir>] [--out <dir>] [--targets css,tailwind,dts,figma] [--check]
 ```
 
 Give the project root as the argument or with `--root`, not both. Prints each written file's absolute path on its own line. Warnings go to stderr as `atelier: warning: ...`; the files are still written.
+
+`--check` (default off) runs `checkTokens` instead of writing. It prints one `stale: <path>` or `missing: <path>` line per file on stdout and a hint on stderr, or a single line on stdout when every file is up to date.
 
 | Target | File | Contents |
 |---|---|---|
@@ -165,7 +168,7 @@ Give the project root as the argument or with `--root`, not both. Prints each wr
 
 Durations, easings and radii come from `motion.duration`, `motion.easing` and `surfaces.radius`. Each of these groups is written only when it has entries.
 
-Exit codes: 0 written; 2 usage error or failure.
+Exit codes: 0 written, or up to date with `--check`; 1 `--check` found a stale or missing file; 2 usage error or failure.
 
 ## og-card-generator
 

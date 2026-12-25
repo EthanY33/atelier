@@ -135,7 +135,31 @@ node "$ATELIER" a11y dist/index.html
 node "$ATELIER" ux dist/index.html
 ```
 
-Run `node "$ATELIER" <alias> --help` for any skill's options, and `node "$ATELIER" --help` for the list. Every command exits `0` on success and `2` when it could not run; the two audits exit `1` on critical or serious findings by default, so they work as CI gates. `--fail-on` moves that line, and `--fail-on none` only reports. For a page that already has findings, see [Turn the gate on for an existing site](#turn-the-gate-on-for-an-existing-site).
+Run `node "$ATELIER" <alias> --help` for any skill's options, and `node "$ATELIER" --help` for the list. Every command exits `0` on success and `2` when it could not run. The two audits exit `1` on critical or serious findings by default, and `tokens --check` exits `1` when a token file is out of date, so they work as CI gates. For the audits `--fail-on` moves that line, and `--fail-on none` only reports. For a page that already has findings, see [Turn the gate on for an existing site](#turn-the-gate-on-for-an-existing-site).
+
+### Catch stale token files in CI
+
+If you commit the generated token files, this GitHub Actions job fails when brand.json changed and the files were not regenerated. `--check` writes nothing; it lists the stale and missing files:
+
+```yaml
+name: Design tokens
+on: pull_request
+
+jobs:
+  tokens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: |
+          git clone --depth 1 --branch v1.1.1 https://github.com/EthanY33/atelier "$RUNNER_TEMP/atelier"
+          npm ci --prefix "$RUNNER_TEMP/atelier/plugins/atelier"
+          node "$RUNNER_TEMP/atelier/plugins/atelier/bin/atelier" tokens --check --out src/styles/tokens
+```
+
+Pass the same `--out` and `--targets` you generate with, so the check compares the right files. Pin an exact release, and generate with that release too: a newer atelier may render different text, and the check would then fail without a brand change.
 
 ## Use the GitHub Action
 

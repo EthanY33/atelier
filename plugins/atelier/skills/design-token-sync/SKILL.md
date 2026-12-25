@@ -1,15 +1,16 @@
 ---
 name: design-token-sync
-description: Generate design tokens from the atelier brand file (.atelier/brand.json): CSS custom properties, a Tailwind theme config, typed JS constants (tokens.js + tokens.d.ts) and a Figma Variables REST API body. Use when creating or regenerating design tokens, CSS variables, a Tailwind config, TypeScript color constants or Figma variables after brand colors, fonts, corner radii, durations or easings change.
+description: Generate design tokens from the atelier brand file (.atelier/brand.json): CSS custom properties, a Tailwind theme config, typed JS constants (tokens.js + tokens.d.ts) and a Figma Variables REST API body. Use when creating or regenerating design tokens, CSS variables, a Tailwind config, TypeScript color constants or Figma variables after brand colors, fonts, corner radii, durations or easings change, or to fail CI when committed token files are stale.
 ---
 
-One-way: reads `.atelier/brand.json` (see brand-memory), writes token files. It never reads its outputs back and never calls Figma.
+One-way: reads `.atelier/brand.json` (see brand-memory), writes token files. It reads its outputs back only to compare them (`--check`) and never calls Figma.
 
 ## Run
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" tokens              # project root = cwd, writes dist/tokens/
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" tokens --root ./site --out src/styles/tokens --targets css,dts
+node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" tokens --root ./site --out src/styles/tokens --targets css,dts --check   # writes nothing, exits 1 when a file is out of date
 ```
 
 JS API. The module path is passed as an argument and turned into a file URL, so the import works with Windows, macOS and Linux paths:
@@ -18,7 +19,7 @@ JS API. The module path is passed as an argument and turned into a file URL, so 
 node --input-type=module -e "const { pathToFileURL } = await import('node:url'); const m = await import(pathToFileURL(process.argv[1]).href); const files = await m.syncTokens({ projectRoot: '.', outDir: 'dist/tokens', targets: ['css', 'tailwind'] }); for (const f of files) console.log(f);" "${CLAUDE_SKILL_DIR}/index.mjs"
 ```
 
-`syncTokens({ projectRoot, outDir, targets, onWarning })` resolves to the absolute paths it wrote. The same module exports the pure emitters `emitCss`, `emitTailwind`, `emitDts`, `emitJs` and `emitFigmaVariables`: each takes a brand config object and returns the file content as a string.
+`syncTokens({ projectRoot, outDir, targets, onWarning })` resolves to the absolute paths it wrote. `checkTokens({ projectRoot, outDir, targets })` writes nothing and resolves to `{ stale, missing }`, the absolute paths of the files that do not match brand.json. The same module exports the pure emitters `emitCss`, `emitTailwind`, `emitDts`, `emitJs` and `emitFigmaVariables`: each takes a brand config object and returns the file content as a string.
 
 ## Options
 
@@ -28,9 +29,10 @@ node --input-type=module -e "const { pathToFileURL } = await import('node:url');
 | `--out <dir>` | `outDir` | `dist/tokens` | Output directory: absolute, or relative to the project root |
 | `--targets <list>` | `targets` (array or comma string) | all | Any of `css`, `tailwind`, `dts`, `figma` |
 | | `onWarning` | print to stderr | Function that receives one message per easing that is left out (see Notes) |
+| `--check` | `checkTokens()` | off | Write nothing. Print `stale: <path>` for each file whose text differs from what brand.json gives now, and `missing: <path>` for each file that does not exist |
 | `-h`, `--help` | | | Print usage to stdout and exit 0 |
 
-An unknown or empty target list is a usage error. All files are rendered before any is written.
+An unknown or empty target list is a usage error. All files are rendered before any is written. Give `--check` the same `--root`, `--out` and `--targets` the files were generated with. CRLF line endings do not count as a difference.
 
 ## Output
 
@@ -52,7 +54,8 @@ Use the Tailwind file as a preset (`import tokens from './dist/tokens/tailwind.c
 
 ## Exit codes
 
-- `0`: files written, or `--help`.
+- `0`: files written, every file up to date (`--check`), or `--help`.
+- `1`: `--check` found a stale or missing file. Run the same command without `--check` to regenerate them.
 - `2`: usage error (usage printed to stderr), or a failure such as a missing or invalid brand.json (`atelier: <message>` on stderr).
 
 ## Notes

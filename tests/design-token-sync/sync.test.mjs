@@ -1,12 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync,
+  symlinkSync, utimesSync, writeFileSync,
+} from 'node:fs';
 import * as nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { runCli, syncTokens, TARGETS, USAGE } from '../../plugins/atelier/skills/design-token-sync/index.mjs';
+import { checkTokens, runCli, syncTokens, TARGETS, USAGE } from '../../plugins/atelier/skills/design-token-sync/index.mjs';
 import { Ajv2020, addFormats, pluginRequire } from '../helpers/plugin-deps.mjs';
 
 const pluginRoot = fileURLToPath(new URL('../../plugins/atelier/', import.meta.url));
@@ -330,6 +333,111 @@ describe('runCli', () => {
   });
 });
 
+describe('checkTokens and --check', () => {
+  const recolored = { ...exampleBrand, palette: { ...exampleBrand.palette, terra: '#123456' } };
+  const setBrand = (root, brand) => writeFileSync(join(root, '.atelier', 'brand.json'), JSON.stringify(brand));
+
+  /** A project with its token files written and dated 1970, so that any later write shows in the date. */
+  async function generated(brand, targets) {
+    const root = project(brand);
+    const written = await syncTokens({ projectRoot: root, targets, onWarning: () => {} });
+    for (const path of written) utimesSync(path, 1, 1);
+    return { root, written };
+  }
+  const state = (paths) => paths.map((path) => [readFileSync(path, 'utf8'), statSync(path).mtimeMs]);
+
+  it('exits 0 with one line when every file is up to date, and touches none of them', async () => {
+    const { root, written } = await generated();
+    const before = state(written);
+    expect(await checkTokens({ projectRoot: root })).toEqual({ stale: [], missing: [] });
+    const r = await cli(['--root', root, '--check']);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toMatch(/^[^\n]+\n$/);
+    expect(r.stderr).toBe('');
+    expect(state(written)).toEqual(before);
+  });
+
+  it('exits 1 and lists the stale files after a brand change, and a deleted one as missing', async () => {
+    const { root, written } = await generated();
+    setBrand(root, recolored);
+    const stale = await cli(['--root', root, '--check']);
+    expect(stale.code).toBe(1);
+    expect(stale.stdout).toBe(written.map((path) => `stale: ${path}\n`).join(''));
+    expect(stale.stderr).toMatch(/^atelier: [^\n]*without --check[^\n]*\n$/);
+
+    const gone = written[1];
+    const rest = written.filter((path) => path !== gone);
+    rmSync(gone);
+    const before = state(rest);
+    expect(await checkTokens({ projectRoot: root })).toEqual({ stale: rest, missing: [gone] });
+    const both = await cli(['--root', root, '--check']);
+    expect(both.code).toBe(1);
+    expect(both.stdout).toBe([...rest.map((path) => `stale: ${path}\n`), `missing: ${gone}\n`].join(''));
+    expect(state(rest)).toEqual(before);
+    expect(existsSync(gone)).toBe(false);
+
+    // What the line on stderr says to do.
+    expect((await cli(['--root', root])).code).toBe(0);
+    expect((await cli(['--root', root, '--check'])).code).toBe(0);
+  });
+
+  it('lists only the files that differ', async () => {
+    const { root, written } = await generated();
+    writeFileSync(written[2], `${readFileSync(written[2], 'utf8')}// edited by hand\n`);
+    expect(await checkTokens({ projectRoot: root })).toEqual({ stale: [written[2]], missing: [] });
+  });
+
+  it('reports every file as missing when there is no output directory, and does not create it', async () => {
+    const root = project();
+    const r = await cli(['--root', root, '--out', join('src', 'tokens'), '--check']);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe(ALL_FILES.map((f) => `missing: ${join(root, 'src', 'tokens', f)}\n`).join(''));
+    expect(readdirSync(root)).toEqual(['.atelier']);
+    // A path below a file does not exist either; it fails with ENOENT on Windows and ENOTDIR elsewhere.
+    const outDir = join(root, '.atelier', 'brand.json');
+    expect(await checkTokens({ projectRoot: root, outDir })).toEqual({ stale: [], missing: ALL_FILES.map((f) => join(outDir, f)) });
+  });
+
+  it('counts a file that differs only in CRLF line endings or a byte order mark as up to date', async () => {
+    const { root, written } = await generated();
+    for (const bom of ['', '\uFEFF']) {
+      for (const path of written) writeFileSync(path, bom + readFileSync(path, 'utf8').replace(/\r?\n/g, '\r\n'));
+      expect(await checkTokens({ projectRoot: root })).toEqual({ stale: [], missing: [] });
+    }
+  });
+
+  it('checks only the requested targets', async () => {
+    const { root, written: [css] } = await generated(exampleBrand, 'css');
+    // The other four files do not exist.
+    expect((await cli(['--root', root, '--targets', 'css', '--check'])).code).toBe(0);
+    setBrand(root, recolored);
+    const r = await cli(['--root', root, '--targets', 'css', '--check']);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe(`stale: ${css}\n`);
+  });
+
+  it('is clean when an easing was left out, and does not repeat the warning', async () => {
+    const { root } = await generated(hostileEasingBrand);
+    const r = await cli(['--root', root, '--check']);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toBe('');
+  });
+
+  it('exits 2 for a missing or invalid brand.json, and for a token file it cannot read', async () => {
+    const { root: blocked, written: [css] } = await generated();
+    rmSync(css);
+    mkdirSync(css);
+    await expect(checkTokens({ projectRoot: blocked })).rejects.toThrow(/tokens\.css: it is a directory/);
+    for (const root of [project(null), project({ ...exampleBrand, palette: { bg: 'not-a-color' } }), blocked]) {
+      const r = await cli(['--root', root, '--check']);
+      expect(r.code).toBe(2);
+      expect(r.stdout).toBe('');
+      expect(r.stderr).toMatch(/^atelier: /);
+      expect(r.stderr).not.toContain('Usage:');
+    }
+  });
+});
+
 describe('CLI process', () => {
   const run = (args, opts = {}) => spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 30_000, ...opts });
 
@@ -428,7 +536,7 @@ describe('SKILL.md', () => {
     const cliDocs = md.split('\n').filter((l) => l.includes('bin/atelier" tokens') || l.startsWith('| `')).join('\n');
     const documented = flags(cliDocs);
     const usage = flags(USAGE);
-    expect([...usage].sort()).toEqual(['--help', '--out', '--root', '--targets']);
+    expect([...usage].sort()).toEqual(['--check', '--help', '--out', '--root', '--targets']);
     expect([...documented].sort()).toEqual([...usage].sort());
     expect(USAGE).toMatch(/-h, --help/);
     expect(md).toContain('`-h`, `--help`');

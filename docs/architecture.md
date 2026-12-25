@@ -73,7 +73,7 @@ All CLIs share one convention so they compose in scripts and CI:
 | Code | Meaning |
 |---|---|
 | `0` | Success. For audits: no critical or serious findings, by default. |
-| `1` | Audits only: critical or serious findings, by default; `--fail-on` changes which ones count, and `--baseline` leaves out the known ones. |
+| `1` | The command ran and found problems. Audits: critical or serious findings, by default; `--fail-on` changes which ones count, and `--baseline` leaves out the known ones. `atelier brand validate`: schema errors. `atelier tokens --check`: a stale or missing token file. `atelier doctor`: a check failed. |
 | `2` | Could not run: bad arguments, missing input, missing prerequisite, or an internal error. |
 
 ## Security posture
