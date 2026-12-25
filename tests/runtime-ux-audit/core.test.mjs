@@ -361,6 +361,7 @@ describe('options', () => {
     expect(o.timestamp).toBe('2026-01-01T00:00:00.000Z');
     expect(o.outDir).toBe('ux-report');
     expect(o.write).toBe(true);
+    expect(o.failOn).toBe('serious');
     expect(o.limits.maxBytes).toBe(2 * 1024 * 1024);
   });
 
@@ -380,7 +381,7 @@ describe('options', () => {
     const bad = [
       undefined, {}, { url: '' }, { url: 'x', areas: ['nav'] }, { url: 'x', areas: [] }, { url: 'x', timestamp: 'yesterday' },
       { url: 'x', limits: { timeoutMs: -1 } }, { url: 'x', limits: { nope: 1 } }, { url: 'x', rules: 'r' }, { url: 'x', allowOrigins: ['ftp://x'] },
-      { url: 'x', dynamicLimits: { maxTabs: 0 } }, { url: 'x', fetchImpl: 1 }, { url: 'x', outDir: '' },
+      { url: 'x', dynamicLimits: { maxTabs: 0 } }, { url: 'x', fetchImpl: 1 }, { url: 'x', outDir: '' }, { url: 'x', failOn: 'high' }, { url: 'x', failOn: '' },
     ];
     for (const b of bad) expect(() => normalizeOptions(b), JSON.stringify(b)).toThrow(expect.objectContaining({ code: 'USAGE' }));
   });

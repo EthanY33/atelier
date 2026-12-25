@@ -88,7 +88,8 @@ async function runDynamic(options, collected, budgets) {
  * Audit a page.
  * @param {{
  *   url: string, outDir?: string, dynamic?: boolean, brand?: string|object|null, root?: string,
- *   areas?: Array<'transitions'|'inp'|'panels'|'mobile'>, ignore?: string[], allowOrigins?: string[],
+ *   areas?: Array<'transitions'|'inp'|'panels'|'mobile'>, ignore?: string[],
+ *   failOn?: 'critical'|'serious'|'moderate'|'minor'|'none', allowOrigins?: string[],
  *   timestamp?: string, write?: boolean, limits?: object, dynamicLimits?: object,
  *   rules?: object[], fetchImpl?: typeof fetch, dynamicImpl?: (input: object) => Promise<object>
  * }} opts - rules, fetchImpl and dynamicImpl are test hooks (dynamicImpl replaces
@@ -147,7 +148,7 @@ export async function auditRuntimeUx(opts) {
     resources: ctx.resources,
     errors,
     metrics,
-    summary: summarize(run, options.areas),
+    summary: summarize(run, options.areas, options.failOn),
   };
   const raw = buildRaw(result);
   const markdown = buildMarkdownReport(result);

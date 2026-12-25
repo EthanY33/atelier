@@ -72,7 +72,7 @@ plugins/atelier/skills/<name>/
 
 - `index.mjs` exports the API and `runCli(argv, io)`, which returns the exit code and never calls `process.exit`. Take `stdout` and `stderr` as injectable objects so tests run in-process.
 - Parse arguments with `node:util` `parseArgs` in strict mode. `-h` and `--help` print usage to stdout and return 0.
-- A usage error prints the message and the usage to stderr and returns 2. A runtime failure prints `formatError(err)` to stderr and returns 2. Audits return 1 for critical or serious findings and 0 otherwise.
+- A usage error prints the message and the usage to stderr and returns 2. A runtime failure prints `formatError(err)` to stderr and returns 2. Audits return 1 for critical or serious findings by default and 0 otherwise; `passes()` in `lib/gate.mjs` decides, so `--fail-on` means the same in all of them.
 - Start the CLI only when the file is run as a script: `isMain(import.meta.url)` plus the `process.execArgv` guard for `-e` and `-p` that every skill has. Importing the module, including from `node -e`, must never run it.
 - Add the alias to `ALIASES` in `plugins/atelier/bin/atelier`.
 
@@ -104,7 +104,7 @@ Rules live in `plugins/atelier/skills/runtime-ux-audit/rules/<area>/`, one expor
 |---|---|
 | `id` | `atelier/runtime-ux/<kebab-name>`; never reuse an old id |
 | `area` | `transitions`, `inp`, `panels` or `mobile` |
-| `severity` | `critical`, `serious`, `moderate` or `minor`. Only the first two fail the audit, so keep heuristic rules at moderate or below. |
+| `severity` | `critical`, `serious`, `moderate` or `minor`. Only the first two fail the audit by default, so keep heuristic rules at moderate or below. |
 | `confidence` | `high`, `medium` or `low` |
 | `methods` | Non-empty array of `html`, `css`, `js`, `dom`, `trace`, `headers` |
 | `phase` | `static`, or `dynamic` for rules that need `--dynamic` facts |

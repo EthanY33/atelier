@@ -44,7 +44,7 @@ function report(env) {
   let stdout = '';
   let stderr = '';
   const io = { stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } } };
-  const code = main({ OUT: out, TARGET: 'page.html', ROOT: '', A11Y_CODE: '', UX_CODE: '', GITHUB_WORKSPACE: tmp, ...env, ...files }, io);
+  const code = main({ OUT: out, TARGET: 'page.html', ROOT: '', FAIL_ON: '', A11Y_CODE: '', UX_CODE: '', GITHUB_WORKSPACE: tmp, ...env, ...files }, io);
   const lines = readFileSync(files.GITHUB_OUTPUT, 'utf8').split('\n').filter(Boolean);
   return {
     code,
@@ -229,6 +229,22 @@ describe('annotations', () => {
       'error a-critical', 'error u-critical', 'error a-serious', 'error u-serious', 'warning a-moderate', 'warning u-moderate', 'warning a-unrated',
     ]);
     expect(list.at(-1).message).toContain('(a-unrated, unrated, 1 instance)');
+  });
+
+  it.each([
+    ['critical', ['critical'], ['serious', 'moderate', 'unrated']],
+    ['serious', ['critical', 'serious'], ['moderate', 'unrated']],
+    ['moderate', ['critical', 'serious', 'moderate'], ['unrated']],
+    ['minor', ['critical', 'serious', 'moderate', 'minor'], ['unrated']],
+    ['none', [], ['critical', 'serious', 'moderate', 'unrated']],
+  ])('at fail-on %s are errors for the rules that fail the audit: %j', (failOn, errors, warnings) => {
+    const rules = [axeRule('unrated', null), ...['minor', 'moderate', 'serious', 'critical'].map((s) => axeRule(s, s))];
+    const list = annotate({ a11y: rules }, { FAIL_ON: failOn });
+    expect(list.map((a) => `${a.level} ${a.title}`)).toEqual([...errors.map((s) => `error ${s}`), ...warnings.map((s) => `warning ${s}`)]);
+  });
+
+  it('need no valid fail-on when both audits refused it', () => {
+    expect(report({ A11Y_CODE: '2', UX_CODE: '2', FAIL_ON: 'high' })).toMatchObject({ code: 0, stdout: '', stderr: '' });
   });
 
   it('stop at 10 errors and 10 warnings, and one notice counts the rules left out', () => {

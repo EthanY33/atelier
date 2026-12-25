@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "tool": "atelier/runtime-ux-audit",
   "url": "index.html",
   "timestamp": "2026-01-01T00:00:00.000Z",
@@ -27,6 +27,7 @@
   },
   "summary": {
     "pass": false,
+    "failOn": "serious",
     "rules": {
       "critical": 1,
       "serious": 5,

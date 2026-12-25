@@ -5,7 +5,8 @@
  * the job passes.
  *
  * Environment:
- *   OUT, TARGET, ROOT, ANNOTATIONS       the Action's inputs of those names
+ *   OUT, TARGET, ROOT, FAIL_ON,          the Action's inputs of those names
+ *   ANNOTATIONS
  *   A11Y_CODE, UX_CODE                   the exit code of each audit in this
  *                                        run, empty when it was not selected
  *   GITHUB_OUTPUT, GITHUB_STEP_SUMMARY   the files GitHub reads after the step
@@ -16,6 +17,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { isMain } from '../lib/cli.mjs';
+import { DEFAULT_FAIL_ON, failingSeverities } from '../lib/gate.mjs';
 import { readJsonFile, readTextFile } from '../lib/io.mjs';
 import { formatError } from '../lib/preflight.mjs';
 import { formatTarget, groupByImpact, mdCodeSpan } from '../skills/accessibility-design-audit/index.mjs';
@@ -187,18 +189,23 @@ function annotationFile(location, { target, root, workspace }) {
 }
 
 /**
- * One workflow command per failed rule, worst first: an error for critical and
- * serious rules, a warning for moderate and unrated ones, nothing for minor
- * ones. When there are more than GitHub shows, a notice counts the rest.
+ * One workflow command per failed rule, worst first: an error for a rule that
+ * fails its audit at the failOn level, a warning for any other but a minor
+ * one. When there are more than GitHub shows, a notice counts the rest.
  * @param {ReturnType<typeof readAudits>} audits
  * @param {{ target: string, root?: string, workspace?: string }} page
+ * @param {string} failOn
  * @returns {string}
  */
-export function buildAnnotations(audits, page) {
+export function buildAnnotations(audits, page, failOn) {
   const findings = audits.flatMap((a) => (a.findings ?? []).map((f) => ({ ...f, reportPath: a.reportPath })));
+  // Without findings failOn may be a level the audits refused.
+  if (!findings.length) return '';
   const lines = [];
   const left = [];
-  for (const [level, severities] of [['error', ['critical', 'serious']], ['warning', ['moderate', 'unrated']]]) {
+  const errors = failingSeverities(failOn);
+  const warnings = ['critical', 'serious', 'moderate', 'unrated'].filter((s) => !errors.includes(s));
+  for (const [level, severities] of [['error', errors], ['warning', warnings]]) {
     const ranked = severities.flatMap((s) => findings.filter((f) => f.severity === s));
     for (const f of ranked.slice(0, MAX_PER_LEVEL)) {
       const selector = f.selector.replace(/\s+/g, ' ').trim();
@@ -229,7 +236,8 @@ export function main(env = process.env, { stdout = process.stdout, stderr = proc
     appendFileSync(env.GITHUB_OUTPUT, buildOutputs(audits));
     appendFileSync(env.GITHUB_STEP_SUMMARY, buildSummary(audits));
     if (env.ANNOTATIONS !== 'false') {
-      stdout.write(buildAnnotations(audits, { target: env.TARGET, root: env.ROOT, workspace: env.GITHUB_WORKSPACE }));
+      const page = { target: env.TARGET, root: env.ROOT, workspace: env.GITHUB_WORKSPACE };
+      stdout.write(buildAnnotations(audits, page, env.FAIL_ON || DEFAULT_FAIL_ON));
     }
     return 0;
   } catch (err) {

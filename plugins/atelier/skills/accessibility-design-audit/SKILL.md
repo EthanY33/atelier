@@ -1,6 +1,6 @@
 ---
 name: accessibility-design-audit
-description: WCAG 2.1 A and AA accessibility audit of a URL or local HTML file with axe-core in headless Chromium. Writes a markdown report grouped by impact plus raw JSON and exits 1 on critical or serious violations, so it doubles as a CI gate. Use after design changes (colors, contrast, typography, forms, modals), before shipping a page, or when asked to check a11y, WCAG, ADA or Section 508.
+description: WCAG 2.1 A and AA accessibility audit of a URL or local HTML file with axe-core in headless Chromium. Writes a markdown report grouped by impact plus raw JSON and exits 1 on critical or serious violations by default, so it doubles as a CI gate. Use after design changes (colors, contrast, typography, forms, modals), before shipping a page, or when asked to check a11y, WCAG, ADA or Section 508.
 ---
 
 ## Run
@@ -18,7 +18,7 @@ JS API, for scripts that need the violation objects. The module path is passed a
 node --input-type=module -e "const { pathToFileURL } = await import('node:url'); const m = await import(pathToFileURL(process.argv[1]).href); const { violations, reportPath } = await m.auditPage({ url: 'dist/index.html', outDir: 'a11y-report' }); console.log(violations.critical.length, violations.serious.length, reportPath);" "${CLAUDE_SKILL_DIR}/index.mjs"
 ```
 
-`auditPage` resolves to `{ violations: { critical, serious, moderate, minor, all }, reportPath, rawPath, url, tags }`; each list holds axe violation objects. It throws an `AuditError` (with `code`) when the audit cannot run. Also exported: `DEFAULT_TAGS`, `buildMarkdownReport`, `runCli(argv, { stdout, stderr })`, which returns the exit code.
+`auditPage` resolves to `{ violations: { critical, serious, moderate, minor, all }, pass, reportPath, rawPath, url, tags }`; each list holds axe violation objects. It throws an `AuditError` (with `code`) when the audit cannot run. Also exported: `DEFAULT_TAGS`, `buildMarkdownReport`, `runCli(argv, { stdout, stderr })`, which returns the exit code.
 
 ## Options
 
@@ -26,6 +26,9 @@ node --input-type=module -e "const { pathToFileURL } = await import('node:url');
 - `[outDir]` or `--out <dir>` (`-o`) / `outDir`: output directory. CLI default `a11y-report`; required in the API.
 - `--tags <list>` / `tags`: comma-separated axe tags. Default `wcag2a,wcag2aa,wcag21a,wcag21aa`. Add `wcag22aa` or `best-practice` for more rules. Unknown tags, or a set that runs no rule, are an error.
 - `--wait-for <selector>` / `waitFor`: CSS selector that must be in the DOM before the audit (client-rendered apps).
+- `--fail-on <level>` / `failOn`: the least serious impact that fails the audit: `critical`, `serious` (default), `moderate`, `minor`, or `none` to only report.
+- `--ignore <rule-id>` (repeatable) / `ignore`: skip an axe rule, such as `color-contrast`. Ids are the headings in the report; an unknown one is an error.
+- `--exclude <selector>` (repeatable) / `exclude`: leave out the elements that match a CSS selector, with everything inside them, such as a third-party cookie banner. It matches in the page itself, not inside its frames or shadow roots. One that matches nothing is fine; one the browser cannot parse is an error.
 - `--timeout <ms>` / `timeoutMs`: navigation, load event and wait-for timeout. Default 30000.
 - `--settle-timeout <ms>` / `settleTimeoutMs`: max wait for network idle and web fonts after load. Default 10000. Best effort: a page that never goes idle is still audited.
 - `--analyze-timeout <ms>` / `analyzeTimeoutMs`: max time for the axe run. Default 60000.
@@ -35,19 +38,21 @@ node --input-type=module -e "const { pathToFileURL } = await import('node:url');
 - API only, `browser`: a Playwright Browser to reuse across audits; it is left open.
 - API only, `onWarning`: a function that receives the blocked-file warnings instead of stderr.
 
+`--fail-on`, `--ignore` and `--exclude` change what the gate lets through, and the report header names each one that is set. Use them only when the user asks, never to make a failing page pass, and say what was skipped.
+
 ## Output
 
 - `<outDir>/a11y-report.md`: URL, axe-core version, tags and counts, then one section per impact (critical, serious, moderate, minor). Each rule lists its help text, help URL and up to 5 affected selectors. `>>>` in a selector enters a shadow root and `>>frame>>` enters an iframe. Page-controlled text is escaped, so it cannot add markdown or HTML to the report.
 - `<outDir>/a11y-raw.json`: the full axe result (violations, passes, incomplete, inapplicable, node HTML).
 - stdout: the report path, then one line with the violation count for each impact.
 
-Nothing is written when the audit fails. Existing reports in `outDir` are overwritten.
+Nothing is written when the audit cannot run. Existing reports in `outDir` are overwritten.
 
 ## Exit codes
 
-- `0`: no critical or serious violations (moderate and minor do not fail), or `--help`.
-- `1`: at least one critical or serious violation.
-- `2`: usage error (message plus usage on stderr), or the audit could not run (`atelier: <message>` on stderr): file not found, HTTP 4xx/5xx, navigation, load or axe timeout, unknown tag, missing Chromium.
+- `0`: no critical or serious violations, by default, or none at the `--fail-on` level or worse. Also `--help`.
+- `1`: at least one.
+- `2`: usage error (message plus usage on stderr), or the audit could not run (`atelier: <message>` on stderr): file not found, HTTP 4xx/5xx, navigation, load or axe timeout, unknown tag or rule id, invalid selector, missing Chromium. `--fail-on none` does not change this.
 
 ## Notes
 

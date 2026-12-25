@@ -70,6 +70,12 @@ describe('action.yml inputs and outputs', () => {
       if (name !== 'report-dir') expect(entry).toContain(`value: \${{ steps.audits.outputs.${name} }}\n`);
     }
   });
+
+  it('every input is in the environment of the Run audits step, under its own name in capitals', () => {
+    const step = action.split('- name: Run audits\n')[1];
+    const lines = [...declared('inputs').keys()].map((name) => `        ${name.toUpperCase().replaceAll('-', '_')}: \${{ inputs.${name} }}\n`);
+    expect(lines.filter((line) => !step.includes(line))).toEqual([]);
+  });
 });
 
 // Prove the resolved bash inherits the environment and can run node. The WSL
@@ -91,7 +97,7 @@ const raw = {
   a11y: { violations: code ? [{ id: 'image-alt', impact: 'critical', help: 'Images need text', helpUrl: 'https://example.com', nodes: [{ target: ['img'] }] }] : [] },
   ux: { summary: { rules: { critical: 0, serious: code, moderate: 1, minor: 0 } }, violations: [] },
 };
-console.log('ran ' + process.argv.slice(2).join(' '));
+console.log('ran ' + process.argv.slice(2).join(process.env.STUB_SEPARATOR ?? ' '));
 if (code < 2) {
   mkdirSync(out, { recursive: true });
   writeFileSync(out + '/' + audit + '-raw.json', JSON.stringify(raw[audit]));
@@ -141,6 +147,10 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
         BRAND: '',
         ROOT: '',
         OUT: 'out',
+        FAIL_ON: '',
+        A11Y_IGNORE: '',
+        A11Y_EXCLUDE: '',
+        UX_IGNORE: '',
         ANNOTATIONS: 'true',
         GITHUB_WORKSPACE: cwd,
         ...env,
@@ -204,6 +214,8 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
       expect(r.status).toBe(1);
       expect(r.stdout.match(/^::error title=image-alt::.*$/gm) ?? []).toHaveLength(lines);
     }
+    // The level follows fail-on.
+    expect(run('a11y', { STUB_A11Y: '1', FAIL_ON: 'none' }).stdout).toMatch(/^::warning title=image-alt::/m);
   });
 
   it('keeps the exit code of the audits when the report script crashes', () => {
@@ -235,6 +247,31 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
     const without = run('a11y,ux');
     expect(without.status).toBe(0);
     expect(without.stdout).not.toContain('--root');
+  });
+
+  it('passes fail-on to both audits, and each ignore list to its own', () => {
+    const r = run('a11y,ux', {
+      FAIL_ON: 'moderate', A11Y_IGNORE: 'image-alt, region\r\nhtml-has-lang,\n', UX_IGNORE: 'no-unload-handler\nz-index-literal-smell',
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('ran a11y page.html --out out/a11y --fail-on=moderate --ignore=image-alt --ignore=region --ignore=html-has-lang\n');
+    expect(r.stdout).toContain('ran ux page.html --out out/ux --fail-on=moderate --ignore=no-unload-handler --ignore=z-index-literal-smell\n');
+  });
+
+  it('passes each line of a11y-exclude as one argument, unread by the shell', () => {
+    const r = run('a11y,ux', { A11Y_EXCLUDE: '#cookie-banner\r\n  .ad, .promo > a  \n\n[title="$HOME `id` *"]\n--help', STUB_SEPARATOR: '|' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('ran a11y|page.html|--out|out/a11y|--exclude=#cookie-banner|--exclude=.ad, .promo > a|--exclude=[title="$HOME `id` *"]|--exclude=--help\n');
+    expect(r.stdout).toContain('ran ux|page.html|--out|out/ux\n');
+  });
+
+  it('adds no flag for an input that is empty or blank', () => {
+    for (const env of [{}, { A11Y_IGNORE: ' , \n', A11Y_EXCLUDE: ' \r\n', UX_IGNORE: ',' }]) {
+      const r = run('a11y,ux', env);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain('ran a11y page.html --out out/a11y\n');
+      expect(r.stdout).toContain('ran ux page.html --out out/ux\n');
+    }
   });
 
   it('still exits 2 when the input is only newlines', () => {

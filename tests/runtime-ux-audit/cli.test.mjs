@@ -13,6 +13,7 @@ import { PreflightError, formatError } from '../../plugins/atelier/lib/preflight
 const ENTRY = join(SKILL_DIR, 'index.mjs');
 const BIN = join(REPO_ROOT, 'plugins', 'atelier', 'bin', 'atelier');
 const CLEAN = join(FIXTURES_DIR, 'core', 'clean', 'index.html');
+const SITE = join(FIXTURES_DIR, 'e2e', 'index.html');
 
 function run(args, { cwd = REPO_ROOT, env = {} } = {}) {
   const r = spawnSync(process.execPath, args, { cwd, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 90_000 });
@@ -236,6 +237,46 @@ describe('main() in process', () => {
     }
   });
 
+  it('--fail-on moves the exit code, summary.pass and the Pass: line together', async () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const moderate = join(dir, 'moderate.html');
+      writeFileSync(moderate, readFileSync(CLEAN, 'utf8').replace('</title>', '</title>\n<style>main { position: relative; z-index: 9999 }</style>'));
+      const audit = async (page, ...flags) => {
+        const { code, stdout, stderr } = await capture([page, join(dir, 'o'), '--no-brand', ...flags]);
+        expect(stderr).toBe('');
+        // The counts stay complete whatever the level.
+        expect(stdout).toContain(page === SITE ? 'critical 1, serious 3, moderate 3, minor 0\n' : 'critical 0, serious 0, moderate 1, minor 0\n');
+        const { pass, failOn } = JSON.parse(readFileSync(join(dir, 'o', 'ux-raw.json'), 'utf8')).summary;
+        return { code, pass, failOn, line: readFileSync(join(dir, 'o', 'ux-report.md'), 'utf8').match(/^Pass: .*$/m)[0] };
+      };
+      for (const flags of [[], ['--fail-on', 'serious']]) {
+        expect(await audit(moderate, ...flags)).toEqual({ code: 0, pass: true, failOn: 'serious', line: 'Pass: yes' });
+        expect(await audit(SITE, ...flags)).toEqual({ code: 1, pass: false, failOn: 'serious', line: 'Pass: no (1 critical, 3 serious)' });
+      }
+      expect(await audit(moderate, '--fail-on', 'moderate')).toEqual({
+        code: 1, pass: false, failOn: 'moderate', line: 'Pass: no (0 critical, 0 serious, 1 moderate; fails on: moderate or worse)',
+      });
+      expect(await audit(moderate, '--fail-on', 'critical')).toEqual({ code: 0, pass: true, failOn: 'critical', line: 'Pass: yes (fails on: critical)' });
+      expect(await audit(SITE, '--fail-on', 'critical')).toEqual({ code: 1, pass: false, failOn: 'critical', line: 'Pass: no (1 critical; fails on: critical)' });
+      expect(await audit(SITE, '--fail-on', 'none')).toEqual({ code: 0, pass: true, failOn: 'none', line: 'Pass: yes (fails on: none)' });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('--fail-on none still exits 2 when the page cannot be audited, and an unknown level is a usage error', async () => {
+    const missing = await capture(['missing-file.html', '--fail-on', 'none']);
+    expect(missing).toMatchObject({ code: 2, stdout: '' });
+    expect(missing.stderr).toContain('Input not found');
+    for (const level of ['high', 'Serious', '']) {
+      const bad = await capture([SITE, '--fail-on', level]);
+      expect(bad, level).toMatchObject({ code: 2, stdout: '' });
+      expect(bad.stderr).toContain(`atelier: Unknown fail-on level: ${JSON.stringify(level)}. Use critical, serious, moderate, minor, none.`);
+      expect(bad.stderr).toContain('Usage: atelier ux');
+    }
+  });
+
   it('--timeout raises the time budget of the whole download too', async () => {
     const budget = vi.spyOn(AbortSignal, 'timeout');
     const { dir, cleanup } = tempDir();
@@ -258,6 +299,7 @@ describe('argument parsing', () => {
     });
     expect(parseCliArgs(['x.html']).options).toMatchObject({ outDir: 'ux-report', dynamic: false, areas: undefined, limits: {} });
     expect(parseCliArgs(['x.html', '--brand', 'b.json']).options.brand).toBe('b.json');
+    expect(parseCliArgs(['x.html', '--fail-on', 'minor']).options.failOn).toBe('minor');
     expect(parseCliArgs(['-h'])).toEqual({ help: true });
   });
 });

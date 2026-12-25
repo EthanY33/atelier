@@ -15,7 +15,7 @@ Covered:
 - The `atelier` subcommands and skill aliases, and the slash command names.
 - The inputs, defaults, outputs, report paths and exit codes of the [GitHub Action](#github-action).
 - `brand.schema.json`. In 1.x it only gains optional fields: no new required field, no removed field, no narrower type, pattern or enum. A brand.json that is valid under 1.0 stays valid in every 1.x release. A brand.json that uses a field added in 1.y needs atelier 1.y or newer, because unknown keys are rejected.
-- `ux-raw.json` with `schemaVersion: "1.0"` ([below](#ux-rawjson)).
+- `ux-raw.json` with `schemaVersion` `"1.0"` or `"1.1"` ([below](#ux-rawjson)).
 - runtime-ux-audit rule ids and suppression markers. A rule id is never reused for a different check.
 - The minimum Node version, 22. Raising it is a breaking change.
 
@@ -49,8 +49,8 @@ Importing a skill never starts its CLI, including under `node -e`.
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Success. For audits: no critical or serious findings. |
-| `1` | Audits: critical or serious findings. `atelier brand validate`: schema errors. `atelier doctor`: a check failed. |
+| `0` | Success. For audits: no critical or serious findings, by default. |
+| `1` | Audits: critical or serious findings, by default; `--fail-on` changes which ones count. `atelier brand validate`: schema errors. `atelier doctor`: a check failed. |
 | `2` | Usage error, or the command could not run: missing input, missing prerequisite, invalid brand.json, runtime failure. |
 
 ## The atelier CLI
@@ -309,7 +309,7 @@ Exit codes: 0 assets written; 2 usage error or failure.
 
 ### Exports
 
-- `auditPage(opts): Promise<{ violations, reportPath, rawPath, url, tags }>`. Opens the page, waits for the load event, then up to `settleTimeoutMs` for network idle and web fonts, then `waitFor`; runs axe; writes the report and the raw JSON. Nothing is written when the audit fails. `violations` is `{ critical, serious, moderate, minor, all }`, each an array of axe violation objects. `url` is the audited URL (a file path becomes a `file://` URL). A page opened from disk only loads files under `root`; see [Local pages](#local-pages).
+- `auditPage(opts): Promise<{ violations, pass, reportPath, rawPath, url, tags }>`. Opens the page, waits for the load event, then up to `settleTimeoutMs` for network idle and web fonts, then `waitFor`; runs axe; writes the report and the raw JSON. Nothing is written when the audit cannot run. `violations` is `{ critical, serious, moderate, minor, all }`, each an array of axe violation objects. `pass` is false when a violation has the `failOn` impact or a worse one. `url` is the audited URL (a file path becomes a `file://` URL). A page opened from disk only loads files under `root`; see [Local pages](#local-pages).
 
   | Option | Default | Meaning |
   |---|---|---|
@@ -317,6 +317,9 @@ Exit codes: 0 assets written; 2 usage error or failure.
   | `outDir` | required | Directory for `a11y-report.md` and `a11y-raw.json` |
   | `tags` | `DEFAULT_TAGS` | axe tags, array or comma-separated string; unknown tags throw |
   | `waitFor` | none | CSS selector that must be in the DOM before the audit |
+  | `failOn` | `'serious'` | The least serious impact that makes `pass` false: `'critical'`, `'serious'`, `'moderate'`, `'minor'`, or `'none'` for always true. A violation without an impact never counts. |
+  | `ignore` | none | axe rule ids to skip, an array or one string; an unknown id throws |
+  | `exclude` | none | CSS selectors of elements to leave out with everything inside them, frames and shadow roots included; an array or one string. A selector matches in the page itself, not inside its frames or shadow roots. One that matches nothing is allowed; one the browser cannot parse throws. |
   | `timeoutMs` | `30000` | Navigation, load event and `waitFor` timeout |
   | `settleTimeoutMs` | `10000` | Maximum wait for network idle and fonts (best effort) |
   | `analyzeTimeoutMs` | `60000` | Maximum time for the axe run |
@@ -325,11 +328,11 @@ Exit codes: 0 assets written; 2 usage error or failure.
   | `onWarning` | print to stderr | `(message: string) => void`; called once per blocked local file for the first five, then once more to say that others were blocked and are not listed |
   | `browser` | launch one | A Playwright `Browser` to reuse; it is left open |
 
-  Throws an `AuditError` with one of these codes: `INPUT_NOT_FOUND`, `INPUT_IS_DIRECTORY`, `OUTSIDE_ROOT`, `INVALID_URL`, `UNSUPPORTED_SCHEME`, `INVALID_TAGS`, `UNKNOWN_TAG`, `NAVIGATION_FAILED`, `HTTP_ERROR`, `LOAD_TIMEOUT`, `WAIT_FOR_FAILED`, `ANALYZE_TIMEOUT`, `NO_RULES`. Throws `AXE_MISSING`, `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` when a prerequisite is missing, and a `TypeError` for an invalid option.
+  Throws an `AuditError` with one of these codes: `INPUT_NOT_FOUND`, `INPUT_IS_DIRECTORY`, `OUTSIDE_ROOT`, `INVALID_URL`, `UNSUPPORTED_SCHEME`, `INVALID_TAGS`, `UNKNOWN_TAG`, `UNKNOWN_RULE`, `NAVIGATION_FAILED`, `HTTP_ERROR`, `LOAD_TIMEOUT`, `WAIT_FOR_FAILED`, `INVALID_SELECTOR`, `ANALYZE_TIMEOUT`, `NO_RULES`. Throws `AXE_MISSING`, `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` when a prerequisite is missing, and a `TypeError` for an invalid option.
 - `AuditError`. `Error` subclass with `name: 'AuditError'` and `code`.
 - `DEFAULT_TAGS: readonly string[]`. `['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']`.
 - `groupByImpact(violations: object[]): { critical, serious, moderate, minor, all }`. Violations without a known impact appear only in `all`.
-- `buildMarkdownReport({ url, finalUrl?, timestamp, violations, tags?, axeVersion?, incompleteCount? }): string`. The report text; `violations` is the grouped object.
+- `buildMarkdownReport({ url, finalUrl?, timestamp, violations, tags?, axeVersion?, incompleteCount?, failOn?, ignore?, exclude? }): string`. The report text; `violations` is the grouped object.
 - `runCli(argv?: string[], { stdout?, stderr? }?): Promise<number>`. `stdout` and `stderr` are objects with `write(s)`.
 
 `mdCodeSpan`, `formatTarget` and `USAGE` are also exported, for the tests; they are not covered.
@@ -342,9 +345,11 @@ atelier a11y <url|file> [outDir] [options]
 
 `[outDir]` or `-o, --out <dir>` (default `a11y-report`), `--tags <list>`, `--wait-for <selector>`, `--timeout <ms>`, `--settle-timeout <ms>`, `--analyze-timeout <ms>`, `--allow-http-error`, `--root <dir>`. A bare host such as `example.com` is not guessed; pass `https://example.com`.
 
+`--fail-on <critical|serious|moderate|minor|none>` (default `serious`), `--ignore <rule-id>` and `--exclude <selector>` set the options `failOn`, `ignore` and `exclude`. Repeat the last two to give more than one. The report names each of the three that is not the default.
+
 Writes `<outDir>/a11y-report.md` (counts, then one section per impact with up to 5 selectors per rule) and `<outDir>/a11y-raw.json` (the full axe result). stdout: `Report written to: <path>`, then `Violations: critical N, serious N, moderate N, minor N`.
 
-Exit codes: 0 no critical or serious violations; 1 at least one; 2 usage error or the audit could not run.
+Exit codes: 0 no critical or serious violations, by default, or none at the `--fail-on` level or worse; 1 at least one; 2 usage error or the audit could not run, whatever `--fail-on` says.
 
 ### Local pages
 
@@ -406,13 +411,14 @@ Exit codes: 0 video written; 2 usage or runtime error.
   | `root` | the HTML file's folder | Local site root; `/x` hrefs map to `<root>/x`, and `dynamic` serves it from a loopback server |
   | `areas` | all four | Array of area names |
   | `ignore` | `[]` | Rule ids to skip, short (`no-unload-handler`) or full |
+  | `failOn` | `'serious'` | The least serious severity that makes `pass` false: `'critical'`, `'serious'`, `'moderate'`, `'minor'`, or `'none'` for always true |
   | `allowOrigins` | `[]` | Extra http(s) origins to fetch subresources from (and, under `dynamic`, that a local page may reach) |
   | `limits` | `{ timeoutMs: 10000, maxBytes: 2097152 }` | Per-request network timeout and size cap. All requests together get 30 seconds, or three times `timeoutMs` if that is longer. |
   | `timestamp` | now | ISO 8601 report time; fix it for byte-identical output |
   | `write` | `true` | `false` returns the reports without writing files |
   | `cwd` | `process.cwd()` | Base for relative `url`, `brand` and `outDir` |
 
-  `Result` is `{ violations: { critical, serious, moderate, minor, all }, incomplete, metrics, summary, pass, raw, markdown, reportPath, rawPath }`. `raw` is the `ux-raw.json` object; `violations`, `incomplete`, `metrics` and `summary` are taken from it; `pass` is true when there are no critical or serious violations; `markdown` is the `ux-report.md` text; the paths are `null` when `write` is `false`.
+  `Result` is `{ violations: { critical, serious, moderate, minor, all }, incomplete, metrics, summary, pass, raw, markdown, reportPath, rawPath }`. `raw` is the `ux-raw.json` object; `violations`, `incomplete`, `metrics` and `summary` are taken from it; `pass` is true when no violation is at the `failOn` level or worse, so by default when none is critical or serious; `markdown` is the `ux-report.md` text; the paths are `null` when `write` is `false`.
 
   Throws a `UxAuditError` with one of these codes: `USAGE` (invalid option, bad URL or origin, document outside `root`), `INPUT_NOT_FOUND`, `SCHEME_NOT_ALLOWED`, `COLLECT_FAILED` (document fetch failed, refused redirect, document over the size cap, HTML nested more than 512 elements deep), `BRAND_INVALID` (`err.path` names the field), `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING`, `DYNAMIC_FAILED`.
 - `UxAuditError`. Subclass of the shared `PreflightError` with `code`, `hint` (the same string as `fix`) and, for `BRAND_INVALID`, `path`.
@@ -436,6 +442,7 @@ atelier ux <url|file> [outDir] [options]
 | `--root <dir>` | the HTML file's folder | Local site root |
 | `--area <name>` | all four | Repeatable or comma separated |
 | `--ignore <rule-id>` | | Repeatable |
+| `--fail-on <level>` | `serious` | The least serious finding that gives exit code 1: `critical`, `serious`, `moderate`, `minor`, or `none` |
 | `--allow-origin <origin>` | | Repeatable |
 | `--timeout <ms>` | `10000` | Per-request network timeout. All requests together get 30 seconds, or three times this value if that is longer. |
 | `--max-bytes <n>` | `2097152` | Per-resource size cap |
@@ -445,7 +452,7 @@ Writes `<outDir>/ux-report.md` and `<outDir>/ux-raw.json`. stdout: `Report writt
 
 Suppression: `data-atelier-ignore="<rule-id>"` on an element or an ancestor, `/* atelier-ignore <rule-id> */` before a CSS rule or declaration, or `// atelier-ignore <rule-id>` on or above a JS line. Without an id the marker suppresses every rule at that spot.
 
-Exit codes: 0 no critical or serious findings; 1 critical or serious findings; 2 usage error or the audit could not run. "Needs review" findings (`incomplete`) never fail the audit.
+Exit codes: 0 no critical or serious findings, by default, or none at the `--fail-on` level or worse; 1 at least one; 2 usage error or the audit could not run, whatever `--fail-on` says. "Needs review" findings (`incomplete`) never fail the audit.
 
 ## GitHub Action
 
@@ -458,6 +465,10 @@ Exit codes: 0 no critical or serious findings; 1 critical or serious findings; 2
 | `dynamic` | `false` | `true` runs `atelier ux` with `--dynamic` |
 | `brand` | none | `--brand` of `atelier ux`, which reads `./.atelier/brand.json` without it |
 | `root` | the HTML file's folder | `--root` of both audits |
+| `fail-on` | `serious` | `--fail-on` of both audits |
+| `a11y-ignore` | none | Rule ids for `--ignore` of `atelier a11y`, separated by commas or newlines |
+| `a11y-exclude` | none | Selectors for `--exclude` of `atelier a11y`, one per line, because a selector can contain commas |
+| `ux-ignore` | none | Rule ids for `--ignore` of `atelier ux`, separated by commas or newlines |
 | `out` | `atelier-reports` | Report folder. The audits write into `<out>/a11y/` and `<out>/ux/`. |
 | `annotations` | `true` | Print an annotation for each failed rule. Only `false` turns this off. |
 
@@ -471,11 +482,11 @@ Exit codes: 0 no critical or serious findings; 1 critical or serious findings; 2
 | `ux-serious` | Serious rules that failed in the runtime UX audit |
 | `violations-total` | Failed rules of every severity, over the audits that finished, axe rules without an impact included |
 
-Outputs are strings. The counts are those on each CLI's `Violations:` line. An audit that was not selected or exited 2 leaves its counts empty, not `0`, and `violations-total` is empty when no audit finished.
+Outputs are strings. The counts are those on each CLI's `Violations:` line, at any `fail-on` level. An audit that was not selected or exited 2 leaves its counts empty, not `0`, and `violations-total` is empty when no audit finished.
 
 The job summary holds a table of the counts and results, then the reports of this run, at most 900,000 bytes in all. A report that does not fit is cut, and the summary names the full file.
 
-An annotation is an `::error` for a critical or serious rule and a `::warning` for a moderate one or an axe rule without an impact. Minor rules and "Needs review" entries get none. At most 10 errors and 10 warnings are printed, critical rules first, because GitHub shows no more per step, and one `::notice` counts the rules left out. When `target` is a file in the workspace, an annotation names the file its first element is in, relative to the workspace, and the line when runtime-ux-audit knows it. Annotations do not change the exit code.
+An annotation is an `::error` for a rule at the `fail-on` level or worse, so by default for a critical or serious one, and a `::warning` for any other rule but a minor one. "Needs review" entries get none. At most 10 errors and 10 warnings are printed, critical rules first, because GitHub shows no more per step, and one `::notice` counts the rules left out. When `target` is a file in the workspace, an annotation names the file its first element is in, relative to the workspace, and the line when runtime-ux-audit knows it. Annotations do not change the exit code.
 
 ## Shared library
 
@@ -535,13 +546,13 @@ Written by runtime-ux-audit next to `ux-report.md`. It validates against [`plugi
 
 | Field | Contents |
 |---|---|
-| `schemaVersion` | `"1.0"` |
+| `schemaVersion` | `"1.1"` |
 | `tool` | `"atelier/runtime-ux-audit"` |
 | `url` | The audited page as displayed in the report (a local file relative to its root) |
 | `timestamp` | ISO 8601 date-time |
 | `mode` | `{ dynamic, areas, engine }`; `engine` is `{ name, version, device, cpuThrottle }` under `--dynamic`, else `null` |
 | `budgets` | `{ minTapPx, minTapPxSource, inpBudgetMs, lcpBudgetMs, clsBudget, zIndexMax, longScriptMs, motionDurationsMs }`; `minTapPxSource` is `default` or `brand`, `motionDurationsMs` maps token names to ms or is `null` |
-| `summary` | `{ pass, rules, instances, byArea }`: `rules` and `instances` count failed rules and their instances per severity; `byArea` has the same counts plus `instances` for each audited area |
+| `summary` | `{ pass, failOn, rules, instances, byArea }`: `failOn` is the least serious severity that makes `pass` false; `rules` and `instances` count failed rules and their instances per severity; `byArea` has the same counts plus `instances` for each audited area |
 | `metrics` | `{ inpP75Ms, inp, bfcache, highlights }`. `inpP75Ms` is the lab INP estimate under `--dynamic`, else `null`. `inp` is `{ estimateMs, p75InteractionMs, maxMs, count, belowThreshold, worst }` or `null`. `bfcache` is `{ restored, reasons }` or `null`. `highlights` maps area to headline label to count. |
 | `violations` | Failed rules: `{ ruleId, severity, area, confidence, methods, description, helpUrl, nodes, nodesTruncated? }` |
 | `incomplete` | "Needs review" entries, same shape; they never fail the audit |
@@ -551,7 +562,9 @@ Written by runtime-ux-audit next to `ux-report.md`. It validates against [`plugi
 
 A node is `{ selector, snippet, location, message?, confidence?, data? }`: `snippet` is at most 200 characters, `location` is `file:line:col` where known, and `data` holds rule-specific scalars. Each rule keeps at most 50 nodes; `nodesTruncated` counts the rest.
 
-Versioning: every atelier 1.x release writes `schemaVersion` `"1.0"` until the format changes. Because the schema rejects unknown keys, any change to the format, including a new field, changes `schemaVersion`: an additive change becomes `"1.1"`, and a removal or type change waits for atelier 2.0 and `"2.0"`. Check the major part before reading a file.
+Versioning: because the schema rejects unknown keys, any change to the format, including a new field, changes `schemaVersion`. An additive change raises the minor part; a removal or type change waits for atelier 2.0 and `"2.0"`. Check the major part before reading a file, not the whole string.
+
+The atelier releases before `summary.failOn` wrote `"1.0"`, and the schema still accepts those files. `"1.1"` adds that field and allows two counts that nothing writes yet, `summary.baselined` and `rules[].baselined`.
 
 ## Error codes
 
@@ -575,5 +588,6 @@ Versioning: every atelier 1.x release writes `schemaVersion` `"1.0"` until the f
 | `OUTSIDE_ROOT` | accessibility-design-audit | The local page is not inside `root`, or is a link that leads out of it or to a dot-named file |
 | `INVALID_URL`, `UNSUPPORTED_SCHEME` | accessibility-design-audit | Not a URL, or not http, https, file or data |
 | `INVALID_TAGS`, `UNKNOWN_TAG`, `NO_RULES` | accessibility-design-audit | The tag list is empty, names an unknown tag, or runs no rule |
+| `UNKNOWN_RULE`, `INVALID_SELECTOR` | accessibility-design-audit | `ignore` names a rule axe does not have, or `exclude` holds a selector the browser cannot parse |
 | `NAVIGATION_FAILED`, `HTTP_ERROR`, `LOAD_TIMEOUT`, `WAIT_FOR_FAILED`, `ANALYZE_TIMEOUT` | accessibility-design-audit | The page could not be opened, answered 4xx or 5xx, missed its load event, never showed the `waitFor` selector, or axe timed out |
 | `USAGE`, `SCHEME_NOT_ALLOWED`, `COLLECT_FAILED`, `DYNAMIC_FAILED` | runtime-ux-audit | Invalid option or input, unsupported scheme, document could not be collected, the dynamic pass failed |

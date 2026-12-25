@@ -405,6 +405,123 @@ describe('auditPage analyze timeout', () => {
 });
 
 // ---------------------------------------------------------------------------
+// What fails the audit: failOn, ignore and exclude
+// ---------------------------------------------------------------------------
+
+describe('auditPage failOn, ignore and exclude', () => {
+  const HEADER_LINES = /^- \*\*(?:Fails on|Ignored rules|Excluded):\*\*/m;
+
+  it('failOn decides pass, and the report names every level but the default', async () => {
+    // heading-order is a moderate rule, and the only one this page fails.
+    const url = fileUrl('moderate.html', CLEAN_HTML.replace('</main>', '<h3>One level skipped</h3></main>'));
+    for (const [failOn, pass, line] of [[undefined, true], ['moderate', false, 'moderate or worse'], ['critical', true, 'critical'], ['none', true, 'none']]) {
+      const res = await auditPage({ url, outDir: outDir('fail-on'), tags: 'best-practice', failOn, browser });
+      expect(res.violations.all.map((v) => `${v.id} ${v.impact}`)).toEqual(['heading-order moderate']);
+      expect(res.pass, String(failOn)).toBe(pass);
+      expect(readFileSync(res.reportPath, 'utf8').match(/^- \*\*Fails on:\*\* (.+)$/m)?.[1]).toBe(line);
+    }
+  });
+
+  it('ignore skips a rule; without the options nothing about them is in the files', async () => {
+    const audit = async (opts) => {
+      const res = await auditPage({ url: fileUrl('ignore.html', BAD_HTML), outDir: outDir('ignore'), browser, ...opts });
+      return { ...res, options: JSON.parse(readFileSync(res.rawPath, 'utf8')).toolOptions, report: readFileSync(res.reportPath, 'utf8') };
+    };
+    const plain = await audit();
+    expect(plain.pass).toBe(false);
+    expect(plain.options).not.toHaveProperty('rules');
+    expect(plain.report).not.toMatch(HEADER_LINES);
+    const one = await audit({ ignore: ['image-alt', ' image-alt ', ''] });
+    expect(one.violations.all.map((v) => v.id)).toEqual(['html-has-lang']);
+    expect(one.options.rules).toEqual({ 'image-alt': { enabled: false } });
+    expect(one.report).toContain('- **Ignored rules:** `image-alt`\n');
+    // Ignoring every rule that would run is not a clean page.
+    await expect(audit({ tags: 'wcag22aa', ignore: 'target-size' })).rejects.toMatchObject({ code: 'NO_RULES' });
+  });
+
+  it('exclude leaves out an element with its shadow root or frame, and never matches inside one', async () => {
+    const url = fileUrl('exclude.html', NESTED_HTML);
+    const found = async (exclude) => {
+      const { violations } = await auditPage({ url, outDir: outDir('exclude'), exclude, browser });
+      return violations.all.flatMap((v) => v.nodes.map((n) => formatTarget(n.target).selector.split(' ')[0])).sort();
+    };
+    expect(await found()).toEqual(['#fr', '#host']);
+    expect(await found('#host')).toEqual(['#fr']);
+    expect(await found(['#host', 'iframe, .ad'])).toEqual([]);
+    expect(await found('#x')).toEqual(['#fr', '#host']);
+  });
+
+  it('exclude refuses a selector the browser cannot parse, and takes one that matches nothing', async () => {
+    const url = fileUrl('selectors.html', BAD_HTML);
+    for (const bad of ['[[', '', '#cookie-banner,']) {
+      const dir = outDir('bad-selector');
+      await expect(auditPage({ url, outDir: dir, exclude: ['#ok', bad], browser }))
+        .rejects.toMatchObject({ name: 'AuditError', code: 'INVALID_SELECTOR', message: expect.stringContaining(JSON.stringify(bad)) });
+      expect(existsSync(dir)).toBe(false);
+    }
+    const res = await auditPage({ url, outDir: outDir('no-match'), exclude: '.nothing', browser });
+    expect(res.pass).toBe(false);
+    expect(readFileSync(res.reportPath, 'utf8')).toContain('- **Excluded:** `.nothing`\n');
+    // axe drops its page-level rules when it is told to include only a part of the page. Leaving one out must not.
+    const { passes, violations, incomplete, inapplicable } = JSON.parse(readFileSync(res.rawPath, 'utf8'));
+    expect([passes, violations, incomplete, inapplicable].flat().map((r) => r.id)).toContain('bypass');
+  });
+
+  it('a page that blocks its main thread cannot stall the check of the selectors', async () => {
+    await expect(auditPage({
+      url: fileUrl('busy3.html', BUSY_HTML), outDir: outDir('busy3'), exclude: '#ad', settleTimeoutMs: 500, analyzeTimeoutMs: 1000, browser,
+    })).rejects.toMatchObject({ code: 'ANALYZE_TIMEOUT' });
+  });
+
+  it('an unknown rule or level, or a selector that is not a string, fails before a page is opened', async () => {
+    const opts = { url: fileUrl('gate-opts.html', CLEAN_HTML), outDir: outDir('x'), browser: { newContext: async () => { throw new Error('a page was opened'); } } };
+    await expect(auditPage({ ...opts, ignore: ['image-alt', 'nope', 'wcag2a'] }))
+      .rejects.toMatchObject({ name: 'AuditError', code: 'UNKNOWN_RULE', message: expect.stringMatching(/^unknown axe rules: nope, wcag2a \(/) });
+    for (const bad of [{ failOn: 'high' }, { failOn: 'Serious' }, { failOn: '' }, { exclude: [5] }, { exclude: [['#frame', '#x']] }]) {
+      const err = await auditPage({ ...opts, ...bad }).catch((e) => e);
+      expect(err, JSON.stringify(bad)).toBeInstanceOf(TypeError);
+      expect(err.message).toMatch(/^auditPage: (?:failOn|exclude) must be /);
+    }
+  });
+
+  it('the report escapes the ignored rules and the selectors', () => {
+    const md = buildMarkdownReport({
+      url: 'https://site.test/', timestamp: '2026-01-01T00:00:00.000Z', violations: groupByImpact([]), ignore: ['a`b'], exclude: ['#x\n\n# Owned', '.y`z'],
+    });
+    expect(md).toContain('\n- **Ignored rules:** ``a`b``\n- **Excluded:** `#x # Owned`, ``.y`z``\n');
+  });
+
+  it('the CLI flags let a failing page pass, and only an audit that ran', async () => {
+    const run = async (...argv) => {
+      const io = captureIo();
+      const dir = outDir('gate-cli');
+      const code = await runCli([...argv, '--out', dir], io);
+      return { code, ...io, report: code === 2 ? '' : readFileSync(join(dir, 'a11y-report.md'), 'utf8') };
+    };
+    const bad = writeHtml('gate-bad.html', BAD_HTML);
+    const ignored = await run(bad, '--ignore', 'image-alt', '--ignore', 'html-has-lang');
+    expect(ignored.code, ignored.err).toBe(0);
+    expect(ignored.report).toContain('- **Ignored rules:** `image-alt`, `html-has-lang`\n');
+
+    const banner = writeHtml('gate-banner.html', CLEAN_HTML.replace('</main>', '</main><div id="cookie-banner"><img src="logo.png"></div>'));
+    expect((await run(banner)).code).toBe(1);
+    const excluded = await run(banner, '--exclude', '#cookie-banner');
+    expect(excluded.code, excluded.err).toBe(0);
+    expect(excluded.report).toContain('- **Excluded:** `#cookie-banner`\n');
+
+    const none = await run(bad, '--fail-on', 'none');
+    expect(none.code, none.err).toBe(0);
+    expect(none.out).toContain('Violations: critical 1, serious 1, ');
+    expect(none.report).toContain('- **Fails on:** none\n');
+
+    const invalid = await run(banner, '--exclude', '[[', '--fail-on', 'none');
+    expect(invalid).toMatchObject({ code: 2, out: '' });
+    expect(invalid.err).toMatch(/^atelier: [^\n]*"\[\["[^\n]*\n$/);
+    expect((await run(join(tmp, 'gone.html'), '--fail-on', 'none')).code).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Input validation (fails before any browser starts)
 // ---------------------------------------------------------------------------
 
@@ -558,6 +675,8 @@ describe('runCli', () => {
       [['--bogus', 'x'], /Unknown option '--bogus'/],
       [['a.html', 'out', 'extra'], /unexpected argument: extra/],
       [['a.html', 'out', '--out', 'other'], /output directory once/],
+      [['a.html', '--fail-on', 'high'], /--fail-on must be one of critical, serious, moderate, minor, none, got "high"/],
+      [['a.html', '--fail-on='], /--fail-on must be one of .*, got ""/],
       [['a.html', '--timeout', 'soon'], /--timeout must be a positive whole number/],
       [['a.html', '--analyze-timeout', '0'], /--analyze-timeout must be/],
       [['a.html', '--settle-timeout', '1.5'], /--settle-timeout must be/],

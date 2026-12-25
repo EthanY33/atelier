@@ -107,6 +107,15 @@ describe('accessibility-design-audit CLI (spawned)', () => {
     expect(existsSync(join(tmp, 'out-nb'))).toBe(false);
   });
 
+  it('unknown rule in --ignore: exit 2 before Chromium is needed', async () => {
+    const empty = join(tmp, 'no-browsers');
+    mkdirSync(empty, { recursive: true });
+    const r = await run([INDEX, 'bad.html', 'out-nope', '--ignore', 'image-alt', '--ignore', 'nope'], { env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: empty } });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toBe('atelier: unknown axe rule: nope (rule ids are the headings in a11y-report.md)\n');
+    expect(existsSync(join(tmp, 'out-nope'))).toBe(false);
+  });
+
   it('runs through a symlink or junction to the skill directory (CI gate still fails)', async () => {
     const link = join(tmp, 'skill-link');
     symlinkSync(SKILL_DIR, link, 'junction');

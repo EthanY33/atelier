@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isMain } from '../../lib/cli.mjs';
+import { DEFAULT_FAIL_ON, FAIL_ON_LEVELS, describeFailOn, passes } from '../../lib/gate.mjs';
 import { PreflightError, formatError, launchChromium } from '../../lib/preflight.mjs';
 import { localFileScope, restrictLocalFiles } from '../html-to-video/local-files.mjs';
 
@@ -102,17 +103,17 @@ function resolveFileScope(target, root) {
   }
 }
 
-let knownTags;
-/** Every tag used by an axe rule, or null when axe-core cannot be loaded here. */
-function knownAxeTags() {
-  if (knownTags !== undefined) return knownTags;
+let axeNames;
+/** The tags and the ids of all axe rules, or null when axe-core cannot be loaded here. */
+function knownAxeNames() {
+  if (axeNames !== undefined) return axeNames;
   try {
-    const axe = createRequire(require.resolve('@axe-core/playwright'))('axe-core');
-    knownTags = new Set(axe.getRules().flatMap((r) => r.tags));
+    const rules = createRequire(require.resolve('@axe-core/playwright'))('axe-core').getRules();
+    axeNames = { tags: new Set(rules.flatMap((r) => r.tags)), ids: new Set(rules.map((r) => r.ruleId)) };
   } catch {
-    knownTags = null;
+    axeNames = null;
   }
-  return knownTags;
+  return axeNames;
 }
 
 function normalizeTags(tags) {
@@ -121,7 +122,7 @@ function normalizeTags(tags) {
     .map((t) => String(t).trim())
     .filter(Boolean);
   if (list.length === 0) throw new AuditError('tags must name at least one axe tag', { code: 'INVALID_TAGS' });
-  const known = knownAxeTags();
+  const known = knownAxeNames()?.tags;
   const unknown = known ? list.filter((t) => !known.has(t)) : [];
   if (unknown.length > 0) {
     throw new AuditError(
@@ -130,6 +131,20 @@ function normalizeTags(tags) {
     );
   }
   return [...new Set(list)];
+}
+
+/** The rules to skip. axe itself would refuse an unknown id only after the page is open. */
+function normalizeIgnore(ignore) {
+  const list = [...new Set([ignore ?? []].flat().map((id) => String(id).trim()).filter(Boolean))];
+  const known = knownAxeNames()?.ids;
+  const unknown = known ? list.filter((id) => !known.has(id)) : [];
+  if (unknown.length > 0) {
+    throw new AuditError(
+      `unknown axe rule${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')} (rule ids are the headings in a11y-report.md)`,
+      { code: 'UNKNOWN_RULE' },
+    );
+  }
+  return list;
 }
 
 function positiveMs(value, fallback, name) {
@@ -210,6 +225,25 @@ async function openPage(page, target, { timeoutMs, settleTimeoutMs, waitFor, all
   }
 }
 
+/** Run axe on the open page, without the rules in `ignore` and the elements that match `exclude`. */
+async function runAxe(AxeBuilder, page, { tags, ignore, exclude }) {
+  const builder = new AxeBuilder({ page }).withTags(tags);
+  if (ignore.length > 0) builder.disableRules(ignore);
+  for (const selector of exclude) {
+    const valid = await page.evaluate((s) => {
+      try {
+        document.createDocumentFragment().querySelector(s);
+        return true;
+      } catch {
+        return false;
+      }
+    }, selector);
+    if (!valid) throw new AuditError(`the browser cannot parse the exclude selector ${JSON.stringify(selector)}`, { code: 'INVALID_SELECTOR' });
+    builder.exclude(selector);
+  }
+  return builder.analyze();
+}
+
 // ---------------------------------------------------------------------------
 // Report
 // ---------------------------------------------------------------------------
@@ -282,10 +316,11 @@ function capitalize(s) {
 /**
  * Render the markdown report.
  * @param {{ url: string, finalUrl?: string, timestamp: string, violations: ReturnType<typeof groupByImpact>,
- *   tags?: string[], axeVersion?: string, incompleteCount?: number }} info
+ *   tags?: string[], axeVersion?: string, incompleteCount?: number,
+ *   failOn?: string, ignore?: string[], exclude?: string[] }} info
  * @returns {string}
  */
-export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags = DEFAULT_TAGS, axeVersion, incompleteCount = 0 }) {
+export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags = DEFAULT_TAGS, axeVersion, incompleteCount = 0, failOn = DEFAULT_FAIL_ON, ignore = [], exclude = [] }) {
   const counts = IMPACTS.map((i) => `${i} ${violations[i].length}`).join(', ');
   const lines = ['# Accessibility audit', '', `- **URL:** ${mdCodeSpan(url)}`];
   if (finalUrl && finalUrl !== url) lines.push(`- **Final URL:** ${mdCodeSpan(finalUrl)}`);
@@ -297,6 +332,9 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
   if (incompleteCount > 0) {
     lines.push(`- **Needs manual review:** ${incompleteCount} rule${incompleteCount === 1 ? '' : 's'} axe could not decide (see "incomplete" in a11y-raw.json)`);
   }
+  if (failOn !== DEFAULT_FAIL_ON) lines.push(`- **Fails on:** ${mdText(describeFailOn(failOn))}`);
+  if (ignore.length > 0) lines.push(`- **Ignored rules:** ${ignore.map(mdCodeSpan).join(', ')}`);
+  if (exclude.length > 0) lines.push(`- **Excluded:** ${exclude.map(mdCodeSpan).join(', ')}`);
   lines.push('');
 
   if (violations.all.length === 0) {
@@ -352,6 +390,11 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
  * @param {string} opts.outDir - Directory for a11y-report.md and a11y-raw.json.
  * @param {string[]|string} [opts.tags] - axe tags (default DEFAULT_TAGS). Unknown tags throw.
  * @param {string} [opts.waitFor] - CSS selector that must be in the DOM before the audit.
+ * @param {'critical'|'serious'|'moderate'|'minor'|'none'} [opts.failOn='serious'] - The least serious
+ *   impact that makes `pass` false. A violation without an impact never does.
+ * @param {string[]|string} [opts.ignore] - axe rule ids to skip. Unknown ids throw.
+ * @param {string[]|string} [opts.exclude] - CSS selectors of elements to leave out, with everything
+ *   inside them. They match in the page itself, not inside its frames and shadow roots.
  * @param {number} [opts.timeoutMs=30000] - Navigation, load event and waitFor timeout.
  * @param {number} [opts.settleTimeoutMs=10000] - Max wait for network idle and fonts (best effort).
  * @param {number} [opts.analyzeTimeoutMs=60000] - Max time for the axe run.
@@ -362,7 +405,7 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
  *   file, up to five, then one saying that more were blocked (default: printed to stderr).
  * @param {import('playwright').Browser} [opts.browser] - Browser to reuse; left open.
  * @returns {Promise<{ violations: { critical: Array, serious: Array, moderate: Array, minor: Array, all: Array },
- *   reportPath: string, rawPath: string, url: string, tags: string[] }>}
+ *   pass: boolean, reportPath: string, rawPath: string, url: string, tags: string[] }>}
  */
 export async function auditPage(opts = {}) {
   const { url, outDir, waitFor, allowHttpError = false, root, onWarning, browser: sharedBrowser } = opts;
@@ -376,6 +419,10 @@ export async function auditPage(opts = {}) {
   if (onWarning != null && typeof onWarning !== 'function') {
     throw new TypeError('auditPage: onWarning must be a function (message) => void');
   }
+  const failOn = opts.failOn ?? DEFAULT_FAIL_ON;
+  if (!FAIL_ON_LEVELS.includes(failOn)) throw new TypeError(`auditPage: failOn must be one of ${FAIL_ON_LEVELS.join(', ')}`);
+  const exclude = [opts.exclude ?? []].flat();
+  if (exclude.some((s) => typeof s !== 'string')) throw new TypeError('auditPage: exclude must be a CSS selector or an array of them');
   const warn = onWarning ?? ((message) => process.stderr.write(`atelier: warning: ${message}\n`));
   const timeoutMs = positiveMs(opts.timeoutMs, DEFAULTS.timeoutMs, 'timeoutMs');
   const settleTimeoutMs = positiveMs(opts.settleTimeoutMs, DEFAULTS.settleTimeoutMs, 'settleTimeoutMs');
@@ -384,6 +431,7 @@ export async function auditPage(opts = {}) {
   const fileScope = resolveFileScope(target, root ?? undefined);
   const tags = normalizeTags(opts.tags);
   const AxeBuilder = await loadAxeBuilder();
+  const ignore = normalizeIgnore(opts.ignore);
 
   const browser = sharedBrowser ?? (await launchChromium());
   let context;
@@ -397,7 +445,7 @@ export async function auditPage(opts = {}) {
     await openPage(page, target, { timeoutMs, settleTimeoutMs, waitFor, allowHttpError: Boolean(allowHttpError) });
     finalUrl = page.url();
     result = await withTimeout(
-      new AxeBuilder({ page }).withTags(tags).analyze(),
+      runAxe(AxeBuilder, page, { tags, ignore, exclude }),
       analyzeTimeoutMs,
       () => new AuditError(
         `axe did not finish within ${analyzeTimeoutMs} ms on ${target} (the page may be blocking its main thread)`,
@@ -412,7 +460,7 @@ export async function auditPage(opts = {}) {
 
   const ran = result.passes.length + result.violations.length + result.incomplete.length + result.inapplicable.length;
   if (ran === 0) {
-    throw new AuditError(`axe ran no rules for tags ${tags.join(', ')}; nothing was checked`, { code: 'NO_RULES' });
+    throw new AuditError(`axe ran no rules for tags ${tags.join(', ')}${ignore.length > 0 ? ' without the ignored ones' : ''}; nothing was checked`, { code: 'NO_RULES' });
   }
 
   const violations = groupByImpact(result.violations);
@@ -422,6 +470,9 @@ export async function auditPage(opts = {}) {
     timestamp: new Date().toISOString(),
     violations,
     tags,
+    failOn,
+    ignore,
+    exclude,
     axeVersion: result.testEngine?.version,
     incompleteCount: result.incomplete.length,
   });
@@ -431,7 +482,7 @@ export async function auditPage(opts = {}) {
   const rawPath = join(outDir, 'a11y-raw.json');
   writeFileSync(reportPath, markdown, 'utf8');
   writeFileSync(rawPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
-  return { violations, reportPath, rawPath, url: target, tags };
+  return { violations, pass: passes(violations.all.map((v) => v.impact), failOn), reportPath, rawPath, url: target, tags };
 }
 
 // ---------------------------------------------------------------------------
@@ -451,6 +502,11 @@ Options:
   -o, --out <dir>           output directory (same as [outDir])
   --tags <list>             comma-separated axe tags
                             (default: ${DEFAULT_TAGS.join(',')})
+  --fail-on <level>         exit 1 for this impact or worse: critical, serious,
+                            moderate, minor or none (default: serious)
+  --ignore <rule-id>        skip an axe rule such as color-contrast; repeatable
+  --exclude <selector>      leave out what matches this CSS selector, with
+                            everything inside it; repeatable
   --wait-for <selector>     wait until this CSS selector is in the DOM
   --timeout <ms>            navigation, load event and wait-for timeout
                             (default: ${DEFAULTS.timeoutMs})
@@ -462,13 +518,16 @@ Options:
   -h, --help                show this help
 
 Exit codes:
-  0  no critical or serious violations
-  1  critical or serious violations found
+  0  no critical or serious violations (by default; see --fail-on)
+  1  critical or serious violations found (by default; see --fail-on)
   2  usage error, or the audit could not run`;
 
 const CLI_OPTIONS = {
   out: { type: 'string', short: 'o' },
   tags: { type: 'string' },
+  'fail-on': { type: 'string' },
+  ignore: { type: 'string', multiple: true },
+  exclude: { type: 'string', multiple: true },
   'wait-for': { type: 'string' },
   timeout: { type: 'string' },
   'settle-timeout': { type: 'string' },
@@ -488,7 +547,7 @@ const MS_FLAGS = [
  * Run the CLI with `argv` (arguments after the script name).
  * @param {string[]} [argv]
  * @param {{ stdout?: { write(s: string): unknown }, stderr?: { write(s: string): unknown } }} [io]
- * @returns {Promise<number>} Exit code: 0 clean, 1 critical or serious found, 2 error.
+ * @returns {Promise<number>} Exit code: 0 pass, 1 violations at the --fail-on level or worse, 2 error.
  */
 export async function runCli(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr } = {}) {
   const usageError = (msg) => {
@@ -518,6 +577,9 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
     waitFor: values['wait-for'],
     allowHttpError: Boolean(values['allow-http-error']),
     root: values.root,
+    failOn: values['fail-on'],
+    ignore: values.ignore,
+    exclude: values.exclude,
     onWarning: (message) => stderr.write(`atelier: warning: ${message}\n`),
   };
   for (const [flag, key] of MS_FLAGS) {
@@ -532,14 +594,17 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
     opts.tags = values.tags.split(',').map((t) => t.trim()).filter(Boolean);
     if (opts.tags.length === 0) return usageError('--tags needs at least one tag');
   }
+  if (opts.failOn !== undefined && !FAIL_ON_LEVELS.includes(opts.failOn)) {
+    return usageError(`--fail-on must be one of ${FAIL_ON_LEVELS.join(', ')}, got "${opts.failOn}"`);
+  }
   if (opts.waitFor !== undefined && opts.waitFor.trim() === '') return usageError('--wait-for needs a CSS selector');
   if (opts.root !== undefined && opts.root.trim() === '') return usageError('--root needs a directory');
 
   try {
-    const { violations, reportPath } = await auditPage(opts);
+    const { violations, pass, reportPath } = await auditPage(opts);
     stdout.write(`Report written to: ${reportPath}\n`);
     stdout.write(`Violations: ${IMPACTS.map((i) => `${i} ${violations[i].length}`).join(', ')}\n`);
-    return violations.critical.length + violations.serious.length > 0 ? 1 : 0;
+    return pass ? 0 : 1;
   } catch (err) {
     stderr.write(`${formatError(err)}\n`);
     return 2;

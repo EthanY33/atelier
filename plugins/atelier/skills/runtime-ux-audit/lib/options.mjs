@@ -4,6 +4,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { DEFAULT_FAIL_ON, FAIL_ON_LEVELS } from '../../../lib/gate.mjs';
 import { UxAuditError } from './errors.mjs';
 import { normalizeOrigin } from './url.mjs';
 import { DEFAULT_LIMITS } from './collect.mjs';
@@ -76,6 +77,9 @@ export function normalizeOptions(opts) {
   const ignore = [...new Set((Array.isArray(opts.ignore) ? opts.ignore : opts.ignore ? [opts.ignore] : [])
     .map((id) => String(id).trim()).filter(Boolean).map(toFullRuleId))].sort();
 
+  const failOn = opts.failOn ?? DEFAULT_FAIL_ON;
+  if (!FAIL_ON_LEVELS.includes(failOn)) throw usage(`Unknown fail-on level: ${JSON.stringify(failOn)}. Use ${FAIL_ON_LEVELS.join(', ')}.`);
+
   const allowOrigins = [...new Set((Array.isArray(opts.allowOrigins) ? opts.allowOrigins : opts.allowOrigins ? [opts.allowOrigins] : [])
     .map(normalizeOrigin))].sort();
 
@@ -108,6 +112,7 @@ export function normalizeOptions(opts) {
     root: opts.root ?? undefined,
     areas,
     ignore,
+    failOn,
     allowOrigins,
     timestamp: opts.timestamp === undefined || opts.timestamp === null ? null : normalizeTimestamp(opts.timestamp),
     write: opts.write !== false,
@@ -139,6 +144,8 @@ Options:
   --area <name>             transitions, inp, panels or mobile; repeatable or
                             comma separated (default: all four)
   --ignore <rule-id>        skip a rule, short or full id; repeatable
+  --fail-on <level>         exit 1 on a finding this serious or worse: critical,
+                            serious, moderate, minor or none (default: serious)
   --allow-origin <origin>   also fetch subresources from this origin; repeatable
                             (under --dynamic, a local page may reach only
                             these origins besides the loopback server)
@@ -150,7 +157,7 @@ Options:
   -h, --help                show this help
 
 Exit codes: 0 no critical or serious findings, 1 critical or serious
-findings, 2 usage error or the audit could not run.`;
+findings (by default; see --fail-on), 2 usage error or the audit could not run.`;
 
 /**
  * Parse CLI arguments.
@@ -173,6 +180,7 @@ export function parseCliArgs(argv, { cwd = process.cwd() } = {}) {
         root: { type: 'string' },
         area: { type: 'string', multiple: true },
         ignore: { type: 'string', multiple: true },
+        'fail-on': { type: 'string' },
         'allow-origin': { type: 'string', multiple: true },
         timeout: { type: 'string' },
         'max-bytes': { type: 'string' },
@@ -213,6 +221,7 @@ export function parseCliArgs(argv, { cwd = process.cwd() } = {}) {
       root: values.root,
       areas,
       ignore: values.ignore ?? [],
+      failOn: values['fail-on'],
       allowOrigins: values['allow-origin'] ?? [],
       timestamp: values.timestamp,
       limits,

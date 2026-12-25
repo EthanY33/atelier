@@ -62,6 +62,7 @@ Claude Code installs a marketplace plugin by copying `plugins/atelier/` into `~/
 | `cli.mjs` | `isMain()` that holds through symlinks, Windows junctions and `node -e` |
 | `io.mjs` | Read text and JSON written by Windows tools (UTF-8 BOM, UTF-16) and name the file in every error |
 | `doctor.mjs` | The checks behind `atelier doctor` and `/atelier-doctor` |
+| `gate.mjs` | Decide which findings fail an audit, for both audits and the GitHub Action |
 
 ## Exit codes
 
@@ -69,8 +70,8 @@ All CLIs share one convention so they compose in scripts and CI:
 
 | Code | Meaning |
 |---|---|
-| `0` | Success. For audits: no critical or serious findings. |
-| `1` | Audits only: critical or serious findings. |
+| `0` | Success. For audits: no critical or serious findings, by default. |
+| `1` | Audits only: critical or serious findings, by default; `--fail-on` changes which ones count. |
 | `2` | Could not run: bad arguments, missing input, missing prerequisite, or an internal error. |
 
 ## Security posture

@@ -1,5 +1,5 @@
 name: atelier audits
-description: Run atelier's accessibility and runtime-UX audits on a page or built HTML file and fail on critical or serious findings.
+description: Run atelier's accessibility and runtime-UX audits on a page or HTML file. Fails on critical or serious findings by default.
 author: Ethan Yucetepe
 branding:
   icon: check-square
@@ -21,6 +21,18 @@ inputs:
   root:
     description: Folder whose files a local page may load (for example the build folder when pages link ../ assets). Default is the HTML file's folder. Ignored for http(s) targets.
     default: ''
+  fail-on:
+    description: Fail on findings this serious or worse. One of critical, serious, moderate, minor, or none to only report them. Default is serious. An audit that could not run always fails.
+    default: ''
+  a11y-ignore:
+    description: axe rule ids for the accessibility audit to skip, separated by commas or newlines.
+    default: ''
+  a11y-exclude:
+    description: CSS selectors of what the accessibility audit leaves out, one per line. Quote one like '#cookie-banner', because YAML reads a bare hash as a comment.
+    default: ''
+  ux-ignore:
+    description: Rule ids for the runtime-UX audit to skip, short or full, separated by commas or newlines.
+    default: ''
   out:
     description: Directory for the reports.
     default: atelier-reports
@@ -33,7 +45,7 @@ outputs:
     description: Directory holding a11y-report.md, ux-report.md and their raw JSON.
     value: ${{ inputs.out }}
   exit-code:
-    description: 0 when there are no critical or serious findings, 1 when there are, 2 when an audit could not run. Empty when the action failed before the audits.
+    description: 0 when no finding is at the fail-on level or worse, 1 when one is, 2 when an audit could not run. Empty when the action failed before the audits.
     value: ${{ steps.audits.outputs.exit-code }}
   a11y-critical:
     description: Number of critical rules that failed in the accessibility audit. Empty when it was not selected or could not run.
@@ -92,6 +104,10 @@ runs:
         DYNAMIC: ${{ inputs.dynamic }}
         BRAND: ${{ inputs.brand }}
         ROOT: ${{ inputs.root }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        A11Y_IGNORE: ${{ inputs.a11y-ignore }}
+        A11Y_EXCLUDE: ${{ inputs.a11y-exclude }}
+        UX_IGNORE: ${{ inputs.ux-ignore }}
         OUT: ${{ inputs.out }}
         ANNOTATIONS: ${{ inputs.annotations }}
       run: |
@@ -107,6 +123,13 @@ runs:
         # Each audit's own exit code, empty when it is not selected.
         a11y_code=
         ux_code=
+        # add_each FLAG TEXT: adds FLAG=<line> to args for each line of TEXT. The
+        # = keeps a line that starts with a dash from being read as a flag.
+        add_each() {
+          while read -r line; do
+            if [ -n "$line" ]; then args+=("$1=$line"); fi
+          done <<< "$(printf '%s' "$2" | tr '\r' '\n')"
+        }
         IFS=',' read -ra list <<< "$(printf '%s' "$AUDITS" | tr '\r\n' ',,')"
         for audit in ${list[@]+"${list[@]}"}; do
           audit="$(echo "$audit" | tr -d '[:space:]')"
@@ -115,6 +138,9 @@ runs:
               ran=$((ran + 1))
               args=("$TARGET" --out "$OUT/a11y")
               [ -n "$ROOT" ] && args+=(--root "$ROOT")
+              [ -n "$FAIL_ON" ] && args+=("--fail-on=$FAIL_ON")
+              add_each --ignore "$(printf '%s' "$A11Y_IGNORE" | tr ',' '\n')"
+              add_each --exclude "$A11Y_EXCLUDE"
               a11y_code=0
               node "$cli" a11y "${args[@]}" || a11y_code=$?
               status=$(( a11y_code > status ? a11y_code : status )) ;;
@@ -124,6 +150,8 @@ runs:
               [ "$DYNAMIC" = "true" ] && args+=(--dynamic)
               [ -n "$BRAND" ] && args+=(--brand "$BRAND")
               [ -n "$ROOT" ] && args+=(--root "$ROOT")
+              [ -n "$FAIL_ON" ] && args+=("--fail-on=$FAIL_ON")
+              add_each --ignore "$(printf '%s' "$UX_IGNORE" | tr ',' '\n')"
               ux_code=0
               node "$cli" ux "${args[@]}" || ux_code=$?
               status=$(( ux_code > status ? ux_code : status )) ;;

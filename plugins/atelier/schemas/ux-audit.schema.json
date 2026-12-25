@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "tool", "url", "timestamp", "mode", "budgets", "summary", "metrics", "violations", "incomplete", "rules", "resources", "errors"],
   "properties": {
-    "schemaVersion": { "const": "1.0" },
+    "schemaVersion": { "enum": ["1.0", "1.1"] },
     "tool": { "const": "atelier/runtime-ux-audit" },
     "url": { "type": "string", "minLength": 1 },
     "timestamp": { "type": "string", "format": "date-time" },
@@ -124,7 +124,8 @@
         "severity": { "$ref": "#/$defs/severity" },
         "status": { "enum": ["failed", "passed", "notApplicable", "skipped", "incomplete", "error"] },
         "reason": { "type": "string" },
-        "suppressed": { "type": "integer", "minimum": 0 }
+        "suppressed": { "type": "integer", "minimum": 0 },
+        "baselined": { "type": "integer", "minimum": 0, "description": "New in 1.1 and not written yet: instances left out because a baseline lists them." }
       }
     },
     "resource": {
@@ -164,6 +165,8 @@
       "required": ["pass", "rules", "instances", "byArea"],
       "properties": {
         "pass": { "type": "boolean" },
+        "failOn": { "enum": ["critical", "serious", "moderate", "minor", "none"], "description": "New in 1.1: the least serious severity that makes pass false." },
+        "baselined": { "type": "integer", "minimum": 0, "description": "New in 1.1 and not written yet: instances left out because a baseline lists them." },
         "rules": { "$ref": "#/$defs/severityCounts" },
         "instances": { "$ref": "#/$defs/severityCounts" },
         "byArea": {

@@ -7,6 +7,7 @@
  * or with Markdown and HTML metacharacters escaped. A page cannot add
  * headings, links, images or HTML to the report.
  */
+import { DEFAULT_FAIL_ON, describeFailOn, failingSeverities } from '../../../lib/gate.mjs';
 import { AREAS } from './options.mjs';
 import { SEVERITIES } from './runner.mjs';
 import { COMPLETE_SKIP_REASONS } from './collect.mjs';
@@ -69,6 +70,13 @@ function modeLine(result) {
   if (e.device) parts.push(e.device);
   if (e.cpuThrottle) parts.push(`${e.cpuThrottle}x CPU`);
   return `static + dynamic (${parts.join(', ')})`;
+}
+
+/** 'Pass: no (1 critical, 3 serious)'. Any level but the default is named. */
+function passLine({ pass, failOn, rules }) {
+  const notes = pass ? [] : [failingSeverities(failOn).map((s) => `${rules[s]} ${s}`).join(', ')];
+  if (failOn !== DEFAULT_FAIL_ON) notes.push(`fails on: ${describeFailOn(failOn)}`);
+  return `Pass: ${pass ? 'yes' : 'no'}${notes.length ? ` (${notes.join('; ')})` : ''}`;
 }
 
 function renderEntry(lines, v) {
@@ -146,7 +154,7 @@ export function buildMarkdownReport(result) {
   lines.push(`Timestamp: ${result.timestamp}`);
   lines.push(`Mode: ${modeLine(result)}`);
   lines.push(`Total violations: ${plural(totalRules, 'rule')}, ${plural(totalInstances, 'instance')} (${SEVERITIES.map((s) => `${s}: ${summary.rules[s]}`).join(', ')})`);
-  lines.push(summary.pass ? 'Pass: yes' : `Pass: no (${summary.rules.critical} critical, ${summary.rules.serious} serious)`);
+  lines.push(passLine(summary));
   if (missing.length) lines.push(`Not read: ${missing.join('; ')}. Problems in such files are not reported. See Coverage.`);
   lines.push('');
 

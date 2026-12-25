@@ -135,11 +135,11 @@ node "$ATELIER" a11y dist/index.html
 node "$ATELIER" ux dist/index.html
 ```
 
-Run `node "$ATELIER" <alias> --help` for any skill's options, and `node "$ATELIER" --help` for the list. Every command exits `0` on success and `2` when it could not run; the two audits exit `1` on critical or serious findings, so they work as CI gates.
+Run `node "$ATELIER" <alias> --help` for any skill's options, and `node "$ATELIER" --help` for the list. Every command exits `0` on success and `2` when it could not run; the two audits exit `1` on critical or serious findings by default, so they work as CI gates. `--fail-on` moves that line, and `--fail-on none` only reports.
 
 ## Use the GitHub Action
 
-The repository is also a GitHub Action that runs both audits and fails the job on critical or serious findings:
+The repository is also a GitHub Action that runs both audits and, by default, fails the job on critical or serious findings:
 
 ```yaml
 name: UX checks
@@ -168,37 +168,57 @@ jobs:
 | `dynamic` | `false` | `true` adds runtime-ux-audit's Chromium pass (INP estimate, bfcache, focus, tap targets) |
 | `brand` | none | Path to a brand.json whose `targets`, `motion` and `surfaces` set the budgets |
 | `root` | the HTML file's folder | Folder whose files a local page may load. Set it to the build folder when pages load `../` assets, or the audits skip those files. Ignored for http(s) targets |
+| `fail-on` | `serious` | The least serious finding that fails the job: `critical`, `serious`, `moderate`, `minor`, or `none` to only report. An audit that could not run always fails the job |
+| `a11y-ignore` | none | axe rules to skip, separated by commas or newlines |
+| `a11y-exclude` | none | CSS selectors of what the accessibility audit leaves out, one per line |
+| `ux-ignore` | none | Runtime UX rules to skip, separated by commas or newlines |
 | `out` | `atelier-reports` | Report directory; the `report-dir` output points to it |
 | `annotations` | `true` | Show each failed rule as an error or a warning on the pull request and in the log. Only `false` turns this off |
 
 The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise, installs the plugin's dependencies and Chromium, then writes `<out>/a11y/` and `<out>/ux/`. The job summary starts with a table of the counts and the result of each audit, followed by both reports. A long report is cut there to stay under GitHub's 1 MiB limit, and the summary names the full file. The step fails with the highest exit code of the audits it ran. It is tested on `ubuntu-latest`.
 
-Each annotation is one failed rule with its first element and a help link: an error for a critical or serious rule, a warning for a moderate one. Minor rules and findings that need review are only in the reports. GitHub shows at most 10 errors and 10 warnings per step; when there are more, a notice counts the rules left out. When the page is a file in the workspace, annotations name the file, and most runtime UX ones the line too, so GitHub can show them in the diff of a pull request that changes the file. For a built page that is not committed, they are in the run's list of annotations and in the log.
+This stricter gate also fails on moderate findings, but skips two rules and leaves out two third-party widgets:
+
+```yaml
+      - uses: EthanY33/atelier@v1
+        with:
+          target: dist/index.html
+          fail-on: moderate
+          a11y-ignore: color-contrast
+          a11y-exclude: |
+            #cookie-banner
+            .chat-widget
+          ux-ignore: no-unload-handler
+```
+
+Rule ids are the headings in the reports. An excluded element is left out with everything inside it, frames and shadow roots included. The top of the accessibility report lists the ignored rules and the excluded selectors. An unknown axe rule or a selector the browser cannot parse ends that audit with exit code 2.
+
+Each annotation is one failed rule with its first element and a help link: an error for a rule that fails the job, which by default is a critical or serious one, and a warning for the others. Minor rules that do not fail the job and findings that need review are only in the reports. GitHub shows at most 10 errors and 10 warnings per step; when there are more, a notice counts the rules left out. When the page is a file in the workspace, annotations name the file, and most runtime UX ones the line too, so GitHub can show them in the diff of a pull request that changes the file. For a built page that is not committed, they are in the run's list of annotations and in the log.
 
 Give the step an `id` to use its outputs in later steps:
 
 | Output | Meaning |
 |---|---|
 | `report-dir` | The report directory |
-| `exit-code` | `0` no critical or serious findings, `1` at least one, `2` an audit could not run. Empty when the action failed before the audits, for example while installing Chromium. |
+| `exit-code` | `0` no finding at the `fail-on` level or worse, `1` at least one, `2` an audit could not run. Empty when the action failed before the audits, for example while installing Chromium. |
 | `a11y-critical` | Critical rules that failed in the accessibility audit |
 | `a11y-serious` | Serious rules that failed in the accessibility audit |
 | `ux-critical` | Critical rules that failed in the runtime UX audit |
 | `ux-serious` | Serious rules that failed in the runtime UX audit |
 | `violations-total` | Failed rules of every severity, over the audits that finished |
 
-The counts are failed rules, not elements, as on the CLI's `Violations:` line. An audit that was not selected or could not run leaves its counts empty, not `0`.
+The counts are failed rules, not elements, as on the CLI's `Violations:` line, at any `fail-on` level. An audit that was not selected or could not run leaves its counts empty, not `0`.
 
 This example reports findings without failing the job, but still fails it when an audit could not run:
 
 ```yaml
       - uses: EthanY33/atelier@v1
         id: atelier
-        continue-on-error: true
         with:
           target: dist/index.html
-      - if: steps.atelier.outcome == 'failure' && steps.atelier.outputs.exit-code != '1'
-        run: exit 1
+          fail-on: none
+      - if: steps.atelier.outputs.violations-total != '0'
+        run: echo "${{ steps.atelier.outputs.violations-total }} rules failed, see the job summary"
 ```
 
 `@v1` follows the newest 1.x release, which may add runtime-ux rules. To keep the gate fixed, pin a release: `EthanY33/atelier@v1.1.1`.

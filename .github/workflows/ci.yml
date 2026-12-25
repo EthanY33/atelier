@@ -183,6 +183,17 @@ jobs:
           # On, every pull request here would show two errors that are not its own.
           annotations: 'false'
 
+      # The same page and audit as the leg above. This one has to pass.
+      - name: Action on the failing page with fail-on none
+        if: matrix.caller-node == '24'
+        uses: ./
+        with:
+          target: bad-fixture/bad.html
+          audits: a11y
+          fail-on: none
+          out: leg-fail-on-none
+          annotations: 'false'
+
       - name: Action with an unknown audit name
         id: leg-bogus
         if: matrix.caller-node == '24'

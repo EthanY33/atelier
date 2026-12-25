@@ -1,6 +1,6 @@
 ---
 name: runtime-ux-audit
-description: Audit a URL or local HTML file for runtime UX problems that WCAG checks miss. Back/forward cache blockers, view transitions, speculation rules, INP and main-thread smells, dialog, popover, z-index and motion issues, and mobile viewport bugs (100vh, safe areas, tap targets, scroll hijacking). Static pass for CI; --dynamic adds Chromium INP, bfcache and focus probes. Exits 1 on critical or serious.
+description: Audit a URL or HTML file for runtime UX problems WCAG checks miss. Back/forward cache blockers, view transitions, speculation rules, INP and main-thread smells, dialog, popover, z-index and motion issues, and mobile viewport bugs (100vh, safe areas, tap targets, scroll hijacking). Static pass for CI; --dynamic adds Chromium INP, bfcache and focus probes. Exits 1 on critical or serious by default.
 ---
 
 ## Run
@@ -32,14 +32,17 @@ node --input-type=module -e "const { pathToFileURL } = await import('node:url');
 | `--root <dir>` | `root` | the HTML file's folder; `/x` hrefs map to `<root>/x` |
 | `--area <name>` (repeat or comma list) | `areas: [...]` | `transitions,inp,panels,mobile` |
 | `--ignore <rule-id>` (repeat) | `ignore: [...]` | none; short or full ids |
+| `--fail-on <level>` | `failOn` | `serious`: critical and serious findings fail the audit; or `critical`, `moderate`, `minor`, `none` (only report) |
 | `--allow-origin <origin>` (repeat) | `allowOrigins: [...]` | none; other origins are skipped (and blocked for a local page under `--dynamic`) |
 | `--timeout <ms>` / `--max-bytes <n>` | `limits: { timeoutMs, maxBytes }` | 10000 / 2 MiB per request (network only); all requests together get 30 s, or 3x the timeout if longer |
 | `--timestamp <iso>` | `timestamp` | now; set it for reproducible reports |
 | | `write: false` | returns the reports without writing files (paths are null) |
 
+`--ignore` and `--fail-on` change what the gate lets through. Use them only when the user asks, never to make a failing page pass.
+
 ## Output
 
-- `ux-report.md`: URL, timestamp, mode, totals, pass line and, when a same-origin file was not read, a `Not read:` line; a table per area (failed rules per severity plus headline counts, and `INP est.` under `--dynamic`); findings by area and severity with 5 instances per rule; `Needs review`; `Coverage` (resources read or skipped, rule statuses, suppressed count).
+- `ux-report.md`: URL, timestamp, mode, totals, pass line (it names a `--fail-on` level that is not the default) and, when a same-origin file was not read, a `Not read:` line; a table per area (failed rules per severity plus headline counts, and `INP est.` under `--dynamic`); findings by area and severity with 5 instances per rule; `Needs review`; `Coverage` (resources read or skipped, rule statuses, suppressed count).
 - `ux-raw.json`: validates against the plugin's `schemas/ux-audit.schema.json`. Up to 50 nodes per rule, each `{ selector, snippet, location, message?, confidence?, data? }`; per-rule statuses; `metrics.inpP75Ms` (a lab estimate under `--dynamic`, else null).
 - stdout: `Report written to: <path>`, `Violations: critical N, serious N, moderate N, minor N`, and `INP est.: N ms (budget M ms)` under `--dynamic`.
 - stderr: one `atelier: warning: ...` line with counts when a same-origin stylesheet or script could not be loaded or parsed, for example a 404, a timeout, the 64 file cap, a file outside `--root` or a syntax error. Problems in such files are not reported, so a pass does not cover them. `Coverage` names them with the reason (up to 20 skipped and 20 failed; `resources` in `ux-raw.json` has all). The exit code does not change.
@@ -51,8 +54,8 @@ node --input-type=module -e "const { pathToFileURL } = await import('node:url');
 
 ## Exit codes
 
-- `0`: no critical or serious violations.
-- `1`: at least one critical or serious violation.
+- `0`: no critical or serious violations, by default, or none at the `--fail-on` level or worse.
+- `1`: at least one.
 - `2`: usage error, or the audit could not run (input not found, document fetch failed or redirected to a private address, HTML nested more than 512 elements deep, invalid brand.json, Playwright or Chromium missing under `--dynamic`, dynamic pass failure). stderr has `atelier: <message>` and a `Fix:` line.
 
 ## Rules

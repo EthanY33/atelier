@@ -123,7 +123,7 @@ The static pass parses HTML, CSS and JS without executing anything and finishes 
 
 ## Use it in CI
 
-Both audits exit `1` on critical or serious findings, `0` when clean, and `2` when they could not run. The repo doubles as a GitHub Action:
+By default both audits exit `1` on critical or serious findings and `0` otherwise. They exit `2` when they could not run. The repo doubles as a GitHub Action:
 
 ```yaml
 - uses: actions/checkout@v7
@@ -135,9 +135,10 @@ Both audits exit `1` on critical or serious findings, `0` when clean, and `2` wh
     dynamic: false                      # true adds the Chromium pass
     brand: .atelier/brand.json          # optional budgets
     root: dist                          # optional; set when pages load ../ assets
+    fail-on: serious                    # default; or critical, moderate, minor, none
 ```
 
-Both reports are written to `atelier-reports/` and shown in the job summary under a table of counts. The counts and the exit code are also [outputs](docs/getting-started.md#use-the-github-action) for later steps. The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise. Outside GitHub, the same checks run with `atelier a11y <target>` and `atelier ux <target>`.
+Both reports are written to `atelier-reports/` and shown in the job summary under a table of counts. The counts and the exit code are also [outputs](docs/getting-started.md#use-the-github-action) for later steps. More inputs skip a rule or leave out a part of the page, such as a cookie banner. The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise. Outside GitHub, the same checks run with `atelier a11y <target>` and `atelier ux <target>`.
 
 ## Commands and CLI
 
@@ -162,7 +163,7 @@ atelier was built for and dogfooded on [goneidle.com](https://goneidle.com) befo
 
 - each skill's exported functions and CLI flags documented in [docs/api.md](docs/api.md)
 - the `.atelier/brand.json` schema (1.x only adds optional fields)
-- the `ux-raw.json` format (`schemaVersion: "1.0"`) and audit exit codes
+- the `ux-raw.json` format (`schemaVersion` 1.x) and audit exit codes
 
 ## Requirements
 

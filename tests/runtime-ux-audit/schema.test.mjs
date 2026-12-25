@@ -41,10 +41,23 @@ describe('ux-audit.schema.json', () => {
     expect(validate(dynamic), JSON.stringify(validate.errors)).toBe(true);
   });
 
+  it('accepts a stored 1.0 report, and the counts 1.1 reserves for a baseline', () => {
+    const core = JSON.parse(readFileSync(join(GOLDEN_DIR, 'core.raw.json'), 'utf8'));
+    expect(core).toMatchObject({ schemaVersion: '1.1', summary: { failOn: 'serious' } });
+    // What 1.0 wrote for the same page: everything but failOn.
+    const { failOn, ...summary } = core.summary;
+    expect(validate({ ...core, schemaVersion: '1.0', summary }), JSON.stringify(validate.errors)).toBe(true);
+    const baselined = { ...core, summary: { ...core.summary, baselined: 7 }, rules: core.rules.map((r) => ({ ...r, baselined: 2 })) };
+    expect(validate(baselined), JSON.stringify(validate.errors)).toBe(true);
+  });
+
   it('rejects malformed reports', () => {
     const core = JSON.parse(readFileSync(join(GOLDEN_DIR, 'core.raw.json'), 'utf8'));
     const bad = [
       { ...core, schemaVersion: '2.0' },
+      { ...core, schemaVersion: '1.2' },
+      { ...core, summary: { ...core.summary, failOn: 'high' } },
+      { ...core, summary: { ...core.summary, baselined: -1 } },
       { ...core, extra: 1 },
       { ...core, timestamp: 'yesterday' },
       { ...core, violations: [{ ...core.violations[0], ruleId: 'Bad Id' }] },

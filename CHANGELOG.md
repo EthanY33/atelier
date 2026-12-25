@@ -12,12 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Repository tooling only, nothing ships: the workflows pin every third-party GitHub Action to a commit and `npm run check:versions` fails on one that is not. The weekly audit now also covers the root dev dependencies, and its outdated report no longer lists every plugin pin as MISSING.
 ### Added
 
+- accessibility-design-audit and runtime-ux-audit: `--fail-on <critical|serious|moderate|minor|none>` (API: `failOn`) sets the least serious finding that fails the audit. The default, `serious`, is what both did before: exit 1 on a critical or serious finding. With `none`, findings never fail the audit, but one that could not run still exits 2. The reports name a level that is not the default. `auditPage` now also returns `pass`.
+- accessibility-design-audit: `--ignore <rule-id>` skips an axe rule, and `--exclude <selector>` leaves out a part of the page, such as a third-party cookie banner (API: `ignore`, `exclude`). Both can be repeated, and the report lists what was left out. An unknown rule id (`UNKNOWN_RULE`) or a selector the browser cannot parse (`INVALID_SELECTOR`) exits 2.
+- GitHub Action: new inputs `fail-on` for both audits, `a11y-ignore`, `a11y-exclude` and `ux-ignore`. The annotations follow `fail-on`: a rule that fails the job is an error, and any other but a minor one is a warning.
 - GitHub Action: new outputs `exit-code`, `a11y-critical`, `a11y-serious`, `ux-critical`, `ux-serious` and `violations-total`, so a later step can tell findings (1) from an audit that could not run (2) and use the counts without parsing the reports. The counts are failed rules, as on the CLI's `Violations:` line, and empty for an audit that was not selected or could not run. `docs/api.md` now covers the Action's inputs and outputs.
-- GitHub Action: each failed rule now shows as an annotation on the pull request and in the log, with its first element, a help link and, for a page in the workspace, the file and often the line. Critical and serious rules are errors, moderate ones are warnings, and minor ones stay in the report. GitHub shows at most 10 errors and 10 warnings per step, so a notice counts the rest. This is on by default; the new input `annotations: false` turns it off. Exit codes do not change.
+- GitHub Action: each failed rule now shows as an annotation on the pull request and in the log, with its first element, a help link and, for a page in the workspace, the file and often the line. By default, critical and serious rules are errors, moderate ones are warnings, and minor ones stay in the report. GitHub shows at most 10 errors and 10 warnings per step, so a notice counts the rest. This is on by default; the new input `annotations: false` turns it off. Exit codes do not change.
 
 ### Changed
 
 - GitHub Action: the job summary starts with a table of the counts and the result of each audit, including one that could not run. It only holds the reports of the current run; before, a second run into the same `out` folder repeated the first run's report. It also stays under GitHub's 1 MiB limit: a report that does not fit is cut, and the summary names the full file.
+- `ux-raw.json` now has `schemaVersion` `"1.1"` and a new field, `summary.failOn`. `ux-audit.schema.json` accepts files of both versions. A script that expects exactly `"1.0"` needs a change: check only the major part, as `docs/api.md` says. The schema also allows `summary.baselined` and `rules[].baselined`, which nothing writes yet.
 
 ### Fixed
 
