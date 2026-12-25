@@ -465,11 +465,12 @@ Exit codes: 0 no critical or serious findings, by default, or none at the `--fai
 
 ## GitHub Action
 
-`action.yml` in the root of the repository, used as `EthanY33/atelier@v1`. It installs the plugin and Chromium, runs `atelier a11y` and `atelier ux` on one page, and fails the step when either of them fails. [Getting started](getting-started.md#use-the-github-action) has a workflow to copy.
+`action.yml` in the root of the repository, used as `EthanY33/atelier@v1`. It installs the plugin and Chromium, runs `atelier a11y` and `atelier ux` on one page or on several, and fails the step when any of these audits fails. [Getting started](getting-started.md#use-the-github-action) has a workflow to copy.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `target` | required | http(s) URL, `file://` URL or path to an HTML file, relative to the workspace |
+| `target` | required | http(s) URL, `file://` URL or path to an HTML file, relative to the workspace. Or [several pages](#several-pages): a list with one per line, or a glob. |
+| `max-targets` | `25` | The most pages `target` may add up to |
 | `audits` | `a11y,ux` | Audits to run, separated by commas or newlines |
 | `dynamic` | `false` | `true` runs `atelier ux` with `--dynamic` |
 | `brand` | none | `--brand` of `atelier ux`, which reads `./.atelier/brand.json` without it |
@@ -479,24 +480,41 @@ Exit codes: 0 no critical or serious findings, by default, or none at the `--fai
 | `a11y-ignore` | none | Rule ids for `--ignore` of `atelier a11y`, separated by commas or newlines |
 | `a11y-exclude` | none | Selectors for `--exclude` of `atelier a11y`, one per line, because a selector can contain commas |
 | `ux-ignore` | none | Rule ids for `--ignore` of `atelier ux`, separated by commas or newlines |
-| `out` | `atelier-reports` | Report folder. The audits write into `<out>/a11y/` and `<out>/ux/`. |
+| `out` | `atelier-reports` | Report folder. The audits write into `<out>/a11y/` and `<out>/ux/`, or for a list or a glob into `<out>/<page>/a11y/` and `<out>/<page>/ux/`. |
 | `annotations` | `true` | Print an annotation for each failed rule. Only `false` turns this off. |
 
 | Output | Meaning |
 |---|---|
 | `report-dir` | The `out` input |
-| `exit-code` | The highest exit code of the audits that ran, which is also the step's. 2 when `audits` names an unknown audit or none at all. Empty when the action failed before the audits. |
+| `exit-code` | The highest exit code of the audits that ran, which is also the step's. 2 when `audits` names an unknown audit or none at all, or when `target` or `max-targets` cannot be used. Empty when the action failed before the audits. |
 | `a11y-critical` | Critical rules that failed in the accessibility audit |
 | `a11y-serious` | Serious rules that failed in the accessibility audit |
 | `ux-critical` | Critical rules that failed in the runtime UX audit |
 | `ux-serious` | Serious rules that failed in the runtime UX audit |
 | `violations-total` | Failed rules of every severity, over the audits that finished, axe rules without an impact included |
 
-Outputs are strings. The counts are those on each CLI's `Violations:` line, at any `fail-on` level, so they leave out what the `baseline` accepts, and so do the annotations. An audit that was not selected or exited 2 leaves its counts empty, not `0`, and `violations-total` is empty when no audit finished.
+Outputs are strings. The counts are those on each CLI's `Violations:` line, at any `fail-on` level, so they leave out what the `baseline` accepts, and so do the annotations. An audit that was not selected or exited 2 leaves its counts empty, not `0`, and `violations-total` is empty when no audit finished. Over several pages the counts are added up, without the pages where the audit could not run. A rule that fails on three pages counts three times.
 
-The job summary holds a table of the counts and results, then the reports of this run, at most 900,000 bytes in all. A report that does not fit is cut, and the summary names the full file.
+The job summary holds a table of the counts and results, then the reports of this run, at most 900,000 bytes in all. A report that does not fit is cut, and the summary names the full file. For a list or a glob the table has a row per page and audit, with the folder of the page, and only the reports with findings follow.
 
-An annotation is an `::error` for a rule at the `fail-on` level or worse, so by default for a critical or serious one, and a `::warning` for any other rule but a minor one. "Needs review" entries get none. At most 10 errors and 10 warnings are printed, critical rules first, because GitHub shows no more per step, and one `::notice` counts the rules left out. When `target` is a file in the workspace, an annotation names the file its first element is in, relative to the workspace, and the line when runtime-ux-audit knows it. Annotations do not change the exit code.
+An annotation is an `::error` for a rule at the `fail-on` level or worse, so by default for a critical or serious one, and a `::warning` for any other rule but a minor one. "Needs review" entries get none. At most 10 errors and 10 warnings are printed, critical rules first, because GitHub shows no more per step, and one `::notice` counts the rules left out. That limit is for all pages together, and with several pages an annotation says which one it is about. When the page is a file in the workspace, an annotation names the file its first element is in, relative to the workspace, and the line when runtime-ux-audit knows it. Annotations do not change the exit code.
+
+While the audits run, the step turns workflow commands off, which is the `::stop-commands::` line in the log. So a message that quotes a page, `brand.json` or the baseline cannot print an annotation of its own.
+
+### Several pages
+
+`target` holds one entry per line. A comma does not separate, because a URL or a file name can contain one.
+
+- An entry that starts with a scheme, such as `https:`, is a URL and never a glob.
+- An entry that is the name of an existing file is that file, so `pages/[slug].html` works.
+- Any other entry with `*`, `?`, `[` or `{` is a glob, relative to the workspace. It finds `.html` and `.htm` files, sorted by path. It skips `node_modules`, and `*` and `**` do not match a name that starts with a dot. Neither of them goes into a linked folder, and nothing says that its pages were left out. Name the folder in the pattern to audit them, as in `dist/linked/*.html`.
+- A page that comes up again is audited once.
+
+The step exits 2 before any audit when `target` is empty, when a glob finds nothing, when there are more pages than `max-targets`, when `max-targets` is not a whole number from 1 up, or when the name of a page has a tab or a line break.
+
+Each page of a list or a glob has a folder of its own in `out`, also when it is the only one, so the paths stay when a page is added. It is named after the path of the page without `.html`, with a hyphen for each run of characters other than `A-Z`, `a-z`, `0-9`, dot, underscore and hyphen: `dist/blog/index.html` and `https://example.com/dist/blog/index.html` both give `dist-blog-index`. Dots and hyphens at the ends go, the last 80 characters stay, and an empty name becomes `index`. When a name is taken, without regard to case, `-2`, `-3` and so on is added.
+
+The pages are audited one after the other with the same inputs. One that fails or cannot run does not stop the others, and the step ends with the highest exit code.
 
 ## Shared library
 

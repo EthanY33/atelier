@@ -163,7 +163,8 @@ jobs:
 
 | Input | Default | Meaning |
 |---|---|---|
-| `target` | required | Path to an HTML file (relative to the workspace), `file://` URL, or http(s) URL. For a URL, start your preview server in an earlier step. |
+| `target` | required | Path to an HTML file (relative to the workspace), `file://` URL, or http(s) URL. For a URL, start your preview server in an earlier step. Also a glob or a list, see [below](#audit-several-pages). |
+| `max-targets` | `25` | The most pages `target` may add up to. With more, the job fails before any audit |
 | `audits` | `a11y,ux` | Which audits to run |
 | `dynamic` | `false` | `true` adds runtime-ux-audit's Chromium pass (INP estimate, bfcache, focus, tap targets) |
 | `brand` | none | Path to a brand.json whose `targets`, `motion` and `surfaces` set the budgets |
@@ -208,7 +209,7 @@ Give the step an `id` to use its outputs in later steps:
 | `ux-serious` | Serious rules that failed in the runtime UX audit |
 | `violations-total` | Failed rules of every severity, over the audits that finished |
 
-The counts are failed rules, not elements, as on the CLI's `Violations:` line, at any `fail-on` level. An audit that was not selected or could not run leaves its counts empty, not `0`.
+The counts are failed rules, not elements, as on the CLI's `Violations:` line, at any `fail-on` level. An audit that finished on no page, because it was not selected or could not run, leaves its counts empty, not `0`. With several pages, a page that could not be audited is missing from the counts, so look for `2` in `exit-code` to find out.
 
 This example reports findings without failing the job, but still fails it when an audit could not run:
 
@@ -224,11 +225,28 @@ This example reports findings without failing the job, but still fails it when a
 
 `@v1` follows the newest 1.x release, which may add runtime-ux rules. To keep the gate fixed, pin a release: `EthanY33/atelier@v1.1.1`.
 
+### Audit several pages
+
+`target` also takes a glob, or a list with one page or glob per line (`target: |`). The install runs once for all of them:
+
+```yaml
+      - uses: EthanY33/atelier@v1
+        with:
+          target: dist/**/*.html
+          root: dist
+```
+
+Put quotes around a target that starts with `*`, `[` or `{`, because YAML has its own use for them. A glob finds `.html` and `.htm` files and skips `node_modules`. If it finds nothing, the job fails.
+
+Each page gets a folder named after its path: the reports of `dist/blog/index.html` are in `atelier-reports/dist-blog-index/`. A page that fails or cannot run does not stop the others, and the job fails if any page fails. The table in the job summary has a row for each page and audit, and only the reports with findings follow it. The counts in the outputs are added up over all pages, and the limit of 10 errors and 10 warnings is for all of them together.
+
+`max-targets` keeps a glob that finds more than you expected from running for hours. The pages are audited one after the other, and the accessibility audit starts Chromium for each, so expect a few seconds per page, and more with `dynamic`.
+
 ### Turn the gate on for an existing site
 
 A site that already has findings would fail from the first run. Record them in a baseline file, and the gate fails only on new ones.
 
-1. Run both audits on the page with `--update-baseline`. They write what they find to `.atelier/audit-baseline.json` and exit `0`. One file holds both audits and every page of the site.
+1. Run both audits on the page, or on each page, with `--update-baseline`. They write what they find to `.atelier/audit-baseline.json` and exit `0`. One file holds both audits and every page of the site.
 
    ```bash
    node "$ATELIER" a11y dist/index.html --update-baseline

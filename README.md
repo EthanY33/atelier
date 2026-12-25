@@ -130,7 +130,7 @@ By default both audits exit `1` on critical or serious findings and `0` otherwis
 - run: npm ci && npm run build          # whatever produces your HTML
 - uses: EthanY33/atelier@v1
   with:
-    target: dist/index.html             # a path, file:// URL, or http(s) URL
+    target: dist/index.html             # a path, URL or glob, or a list of them
     audits: a11y,ux                     # default
     dynamic: false                      # true adds the Chromium pass
     brand: .atelier/brand.json          # optional budgets
@@ -138,7 +138,7 @@ By default both audits exit `1` on critical or serious findings and `0` otherwis
     fail-on: serious                    # default; or critical, moderate, minor, none
 ```
 
-Both reports are written to `atelier-reports/` and shown in the job summary under a table of counts. The counts and the exit code are also [outputs](docs/getting-started.md#use-the-github-action) for later steps. More inputs skip a rule or leave out a part of the page, such as a cookie banner. The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise. Outside GitHub, the same checks run with `atelier a11y <target>` and `atelier ux <target>`.
+Both reports are written to `atelier-reports/` and shown in the job summary under a table of counts. The counts and the exit code are also [outputs](docs/getting-started.md#use-the-github-action) for later steps. With [several pages](docs/getting-started.md#audit-several-pages), such as `target: dist/**/*.html`, each has its own report folder and one summary covers them all. More inputs skip a rule or leave out a part of the page, such as a cookie banner. The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise. Outside GitHub, the same checks run with `atelier a11y <target>` and `atelier ux <target>`.
 
 ## Commands and CLI
 

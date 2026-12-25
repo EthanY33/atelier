@@ -30,21 +30,26 @@ const axeRule = (id, impact, elements = 1) => ({
   nodes: Array.from({ length: elements }, (_, i) => ({ target: [`#${id}-${i}`] })),
 });
 
-/** Write the two files an audit leaves in the report folder. */
-function writeReport(audit, raw, markdown) {
-  mkdirSync(join(out, audit), { recursive: true });
-  writeFileSync(join(out, audit, `${audit}-raw.json`), JSON.stringify(raw));
-  writeFileSync(join(out, audit, `${audit}-report.md`), markdown);
+/** Write the two files an audit leaves in the report folder, or in the folder of one of several pages. */
+function writeReport(audit, raw, markdown, folder = '.') {
+  const dir = join(out, folder, audit);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${audit}-raw.json`), JSON.stringify(raw));
+  writeFileSync(join(dir, `${audit}-report.md`), markdown);
 }
 
-/** Run the script as action.yml does and read back what it left for GitHub. */
-function report(env) {
+/**
+ * Run the script as action.yml does and read back what it left for GitHub. `pages` is its input:
+ * [folder, code of a11y, code of ux, page] for each page, by default one page with nothing selected.
+ */
+function report({ A11Y_CODE = '', UX_CODE = '', TARGET = 'page.html', ...env }, pages = [['.', A11Y_CODE, UX_CODE, TARGET]]) {
   const files = { GITHUB_OUTPUT: join(tmp, 'output'), GITHUB_STEP_SUMMARY: join(tmp, 'summary') };
   for (const f of Object.values(files)) writeFileSync(f, '');
   let stdout = '';
   let stderr = '';
   const io = { stdout: { write: (s) => { stdout += s; } }, stderr: { write: (s) => { stderr += s; } } };
-  const code = main({ OUT: out, TARGET: 'page.html', ROOT: '', FAIL_ON: '', A11Y_CODE: '', UX_CODE: '', GITHUB_WORKSPACE: tmp, ...env, ...files }, io);
+  const input = pages.map((page) => `${page.join('\t')}\n`).join('');
+  const code = main(input, { OUT: out, ROOT: '', FAIL_ON: '', GITHUB_WORKSPACE: tmp, ...env, ...files }, io);
   const lines = readFileSync(files.GITHUB_OUTPUT, 'utf8').split('\n').filter(Boolean);
   return {
     code,
@@ -160,8 +165,8 @@ describe('summary size', () => {
   const counts = { critical: 1, serious: 0, moderate: 0, minor: 0, total: 1 };
   const LINE = '- `#pr\u00e9nom` \u2192 \u00e9l\u00e9ment'; // more bytes than characters
   const long = (title, bytes) => `# ${title}\n\n${`${LINE}\n`.repeat(Math.ceil(bytes / Buffer.byteLength(`${LINE}\n`)))}`;
-  const a11y = (text) => ({ id: 'a11y', name: 'Accessibility', reportPath: 'reports/a11y/a11y-report.md', failed: true, counts, report: text });
-  const ux = (text) => ({ id: 'ux', name: 'Runtime UX', reportPath: 'reports/ux/ux-report.md', failed: true, counts, report: text });
+  const a11y = (text) => ({ id: 'a11y', name: 'Accessibility', folder: '.', reportPath: 'reports/a11y/a11y-report.md', failed: true, counts, report: text });
+  const ux = (text) => ({ id: 'ux', name: 'Runtime UX', folder: '.', reportPath: 'reports/ux/ux-report.md', failed: true, counts, report: text });
 
   it('cuts two 3 MB reports at a line end and names both files', () => {
     const summary = buildSummary([a11y(long('First', 3e6)), ux(long('Second', 3e6))]);
@@ -196,6 +201,89 @@ describe('summary size', () => {
   it('drops a single line too long to fit rather than part of it', () => {
     const summary = buildSummary([ux(`# Only\n\n${'x'.repeat(2e6)}\n`)]);
     expect(summary).toMatch(/\n# Only\n\n\nThe report was cut here[^\n]*`reports\/ux\/ux-report\.md`\.\n$/);
+  });
+
+  it('stays in bounds for any number of pages', () => {
+    const pages = (n, text) => Array.from({ length: n }, (_, i) => ({ ...ux(text), folder: `page-${i}`, page: `./page-${i}.html`, reportPath: `reports/page-${i}/ux/ux-report.md` }));
+    const shown = (summary) => summary.match(/^# Long$/gm).length;
+
+    // Each of these gets its share.
+    const few = buildSummary(pages(50, long('Long', 100_000)), 'reports');
+    expect(Buffer.byteLength(few)).toBeLessThanOrEqual(900_000);
+    expect(shown(few)).toBe(50);
+    expect(few).toContain('Only those with findings are shown here.\n');
+
+    // Of these there are too many for a share of any use, so the first ones are shown.
+    const many = buildSummary(pages(3000, long('Long', 5000)), 'reports');
+    expect(Buffer.byteLength(many)).toBeLessThanOrEqual(900_000);
+    expect(many).toContain('| `page-2999` | Runtime UX |');
+    expect(shown(many)).toBeGreaterThan(100);
+    expect(many).toContain(`Only the first ${shown(many)} of the 3000 with findings are shown here`);
+    expect(many).toContain(`\nPage \`./page-${shown(many) - 1}.html\`, folder `);
+
+    // Not even the table of these fits.
+    const huge = buildSummary(pages(20_000, '# Long\n'), 'reports');
+    expect(Buffer.byteLength(huge)).toBeLessThanOrEqual(900_000);
+    expect(huge).toContain('\nThe table was cut here');
+  });
+});
+
+describe('several pages', () => {
+  const FOLDER_HEAD = '| Folder | Audit | Critical | Serious | Moderate | Minor | Result |\n|---|---|---|---|---|---|---|\n';
+
+  it('get a table row per page and audit, counts added up, and only the reports with findings', () => {
+    writeReport('a11y', { violations: [axeRule('image-alt', 'critical'), axeRule('region', 'moderate')] }, '# Of the blog\n', 'blog');
+    writeReport('ux', uxRaw(), '# Clean\n', 'blog');
+    writeReport('a11y', { violations: [axeRule('label', 'critical')] }, '# From an earlier run\n', 'gone');
+    writeReport('a11y', { violations: [axeRule('label', 'critical')] }, '# Of a page that is not in the list\n', 'other');
+    writeReport('a11y', { violations: [axeRule('image-alt', 'critical')] }, '# Of the home page\n', 'index');
+    // Not enough to fail, but the reader of the summary wants to see it.
+    writeReport('ux', uxRaw({ moderate: 2 }), '# UX of the home page\n', 'index');
+    const r = report({}, [['blog', '1', '0', './dist/blog.html'], ['gone', '2', '137', 'gone.html'], ['index', '1', '0', 'https://example.com/']]);
+    expect(r.code).toBe(0);
+    expect(r.outputs).toEqual({ 'a11y-critical': '2', 'a11y-serious': '0', 'ux-critical': '0', 'ux-serious': '0', 'violations-total': '5' });
+    expect(r.summary).toBe(`${FOLDER_HEAD}${[
+      '| `blog` | Accessibility | 1 | 0 | 1 | 0 | failed |',
+      '| `blog` | Runtime UX | 0 | 0 | 0 | 0 | passed |',
+      '| `gone` | Accessibility | | | | | could not run, see the step log |',
+      '| `gone` | Runtime UX | | | | | could not run, see the step log |',
+      '| `index` | Accessibility | 1 | 0 | 0 | 0 | failed |',
+      '| `index` | Runtime UX | 0 | 0 | 2 | 0 | passed |',
+      '',
+      `Each page has its reports in its own folder in \`${out}\`. Only those with findings are shown here.`,
+      '\n---\n\nPage `./dist/blog.html`, folder `blog`\n\n# Of the blog',
+      '\n---\n\nPage `https://example.com/`, folder `index`\n\n# Of the home page',
+      '\n---\n\nPage `https://example.com/`, folder `index`\n\n# UX of the home page',
+    ].join('\n')}\n`);
+  });
+
+  it('leave a count empty only when that audit finished on no page', () => {
+    writeReport('ux', uxRaw({ serious: 1 }), '# ux\n', 'a');
+    const r = report({}, [['a', '2', '1', 'a.html'], ['b', '2', '2', 'b.html']]);
+    expect(r.outputs).toEqual({ 'a11y-critical': '', 'a11y-serious': '', 'ux-critical': '0', 'ux-serious': '1', 'violations-total': '1' });
+  });
+
+  it('look the same when the list or glob came to one page', () => {
+    writeReport('ux', uxRaw(), '# ux\n', 'index');
+    const r = report({}, [['index', '', '0', './index.html']]);
+    expect(r.summary).toBe(`${FOLDER_HEAD}| \`index\` | Runtime UX | 0 | 0 | 0 | 0 | passed |\n\nEach page has its reports in its own folder in \`${out}\`. Only those with findings are shown here.\n`);
+  });
+
+  it('are looked up in the baseline by their own name', () => {
+    const img = { impact: 'critical', target: ['img'], ancestry: ['html > img'], html: '<img>' };
+    for (const page of ['a', 'b']) writeReport('a11y', { violations: [{ ...axeRule('image-alt', 'critical'), nodes: [img] }] }, '# a11y\n', page);
+    const baseline = join(tmp, 'known.json');
+    writeFileSync(baseline, JSON.stringify({ schemaVersion: '1', a11y: [{ page: 'a.html', rule: 'image-alt', selector: 'html > img', count: 1 }], ux: [] }));
+    const r = report({ BASELINE: baseline }, [['a', '0', '', join(tmp, 'a.html')], ['b', '1', '', join(tmp, 'b.html')]]);
+    expect(r.outputs).toMatchObject({ 'a11y-critical': '1', 'violations-total': '1' });
+    expect(r.stdout.match(/^::error/gm)).toHaveLength(1);
+    expect(r.stdout).toContain('Page: ' + join(tmp, 'b.html').replace(/%/g, '%25'));
+  });
+
+  it('cannot break out of the summary with their names', () => {
+    writeReport('a11y', { violations: [axeRule('image-alt', 'critical')] }, '# a11y\n', 'x');
+    const r = report({}, [['x', '1', '', './`<img src=x>`[a](b)|# *x*.html']]);
+    expect(r.summary).toContain('\nPage ``./`<img src=x>`[a](b)|# *x*.html``, folder `x`\n');
   });
 });
 
@@ -286,6 +374,29 @@ describe('annotations', () => {
 
     const full = annotate({ a11y: [...rules(axeRule, 'serious', 10), ...rules(axeRule, 'moderate', 10)] });
     expect(full.map((a) => a.level)).toEqual([...Array(10).fill('error'), ...Array(10).fill('warning')]);
+  });
+
+  it('of several pages name the page and its file, and share the 10 of each level', () => {
+    const pages = ['a, b', 'c%0A::error::d', 'e'];
+    for (const page of pages) {
+      writeFileSync(join(tmp, `${page.replaceAll(':', '-')}.html`), '');
+      writeReport('a11y', { violations: [axeRule('minor', 'minor'), ...Array.from({ length: 4 }, (_, i) => axeRule(`serious-${i}`, 'serious'))] }, '# a11y\n', page.slice(0, 1));
+    }
+    writeReport('a11y', { violations: [axeRule('serious', 'serious'), axeRule('critical', 'critical')] }, '# a11y\n', 'z');
+    const r = report({}, [...pages.map((page) => [page.slice(0, 1), '1', '', `./${page}.html`]), ['z', '1', '', 'https://example.com/']]);
+    const list = r.stdout.split('\n').filter(Boolean).map(decode);
+    expect(list.map((a) => a.level)).toEqual([...Array(10).fill('error'), 'notice']);
+    expect(list[0]).toEqual({
+      level: 'error',
+      title: 'critical',
+      message: 'Help for critical (critical, critical, 1 instance). Page: https://example.com/. First: #critical-0. Help: https://dequeuniversity.com/rules/axe/4.13/critical',
+    });
+    expect(list[1]).toMatchObject({ title: 'serious-0', file: 'a, b.html' });
+    expect(list[1].message).toContain('. Page: ./a, b.html. First: ');
+    expect(list[5].message).toContain('. Page: ./c%0A::error::d.html. First: ');
+    // Not a list of every report.
+    expect(list.at(-1).message).toMatch(/^4 failed rules were left out/);
+    expect(list.at(-1).message.endsWith(` See the reports in ${out}.`)).toBe(true);
   });
 
   it('keep text from the page inside its own command', () => {

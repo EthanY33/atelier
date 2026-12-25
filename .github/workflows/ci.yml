@@ -219,6 +219,38 @@ jobs:
           test "$TOTAL" = 0
           grep -F 'known findings left out (page `bad.html`)' leg-baseline/a11y/a11y-report.md
 
+      # The bad page is the first of the two. It must not keep the other one from
+      # being audited, and the good page after it must not turn the leg green.
+      - name: Write a site with a bad and a good page
+        if: matrix.caller-node == '24'
+        run: |
+          mkdir -p site-fixture/blog
+          cp bad-fixture/bad.html site-fixture/blog/index.html
+          cp plugins/atelier/examples/page.html site-fixture/index.html
+
+      - name: Action on a glob that finds both pages
+        id: leg-glob
+        if: matrix.caller-node == '24'
+        continue-on-error: true
+        uses: ./
+        with:
+          target: site-fixture/**/*.html
+          root: site-fixture
+          audits: a11y
+          out: leg-glob
+          annotations: 'false'
+
+      - name: Both pages were audited, and the bad one failed the leg
+        if: matrix.caller-node == '24'
+        env:
+          OUTCOME: ${{ steps.leg-glob.outcome }}
+          CODE: ${{ steps.leg-glob.outputs.exit-code }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$CODE" = 1
+          test -s leg-glob/site-fixture-blog-index/a11y/a11y-report.md
+          grep -F 'No violations found.' leg-glob/site-fixture-index/a11y/a11y-report.md
+
       # A baseline that is not there must not pass for an empty one.
       - name: Action with a missing baseline
         id: leg-no-baseline

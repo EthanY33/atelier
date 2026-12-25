@@ -153,6 +153,7 @@ Mobile:
 
 ## Notes
 
+- One run audits one page. For several, run the CLI once per page and give each its own `--out`, because the next run into the same folder overwrites the reports.
 - The static pass parses HTML (parse5), CSS (postcss) and JS (acorn). It never runs page code and never starts a browser. It follows same-origin stylesheets, `@import`, scripts and ES module imports; other origins are listed as skipped unless allow-listed. Async stylesheets (`media="print"` with an `onload` swap, or `rel="preload" as="style"` with an `onload` that sets `rel` to stylesheet) are read as screen styles; print-only sheets are listed as skipped (`print-media`).
 - A document redirect from a public host to a loopback, link-local or private address, or from https to http, is refused (exit 2); audit the target URL directly if that was intended. Hosts are checked as written, not resolved through DNS.
 - Under `--dynamic` Chromium loads only the audited origin (where the static fetch ended) in the main frame. A redirect or script navigation to any other origin is refused before the request is sent, and that page is never swept, tapped or quoted. A refused navigation, or an HTTP status of 400 or more answered to Chromium, is listed under probe errors and the probes that could not run are skipped; the exit code still follows the findings. Frames inside the page and its subresources are not restricted for an http(s) input.

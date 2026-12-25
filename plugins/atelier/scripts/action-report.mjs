@@ -4,15 +4,19 @@
  * and the job summary, and prints the annotations. It has no say in whether
  * the job passes.
  *
+ * Standard input has a line for each page, with tabs between its fields: the
+ * folder of its reports in OUT, the exit code of the accessibility audit, that
+ * of the runtime UX audit, and the page. The code of an audit that was not
+ * selected is empty. The folder is . when the target is a single page, and not
+ * a list or a glob.
+ *
  * Environment:
- *   OUT, TARGET, ROOT, FAIL_ON,          the Action's inputs of those names
- *   BASELINE, ANNOTATIONS
- *   A11Y_CODE, UX_CODE                   the exit code of each audit in this
- *                                        run, empty when it was not selected
+ *   OUT, ROOT, FAIL_ON, BASELINE,        the Action's inputs of those names
+ *   ANNOTATIONS
  *   GITHUB_OUTPUT, GITHUB_STEP_SUMMARY   the files GitHub reads after the step
  *   GITHUB_WORKSPACE                     the folder annotation paths start from
  */
-import { appendFileSync, statSync } from 'node:fs';
+import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,6 +30,9 @@ import { isInside, safeRealpath } from '../skills/runtime-ux-audit/lib/url.mjs';
 
 /** The most bytes the job summary may take. GitHub drops one over 1 MiB. */
 const SUMMARY_LIMIT = 900_000;
+/** The least room a report gets in it. When there are too many for that, only the first ones are shown. */
+const MIN_REPORT = 2000;
+const WHY_CUT = "to stay under GitHub's size limit for job summaries";
 /** GitHub shows at most this many errors per step, and as many warnings. */
 const MAX_PER_LEVEL = 10;
 /** Longest selector in an annotation: the page chooses it. */
@@ -71,49 +78,52 @@ const AUDITS = [
 ];
 
 /**
- * The selected audits and what each one found. One that could not run wrote
- * nothing, so whatever is in its folder is from an earlier run and stays unread.
- * @param {string} out - the report folder
- * @param {Record<string, string|undefined>} codes - exit code per audit id, empty when not selected
- * @param {{ url: string, baseline?: string }} page - the audited page, and the baseline the audits were given
- * @returns {Array<{ id: string, name: string, reportPath: string, failed?: boolean,
+ * The selected audits of one page and what each one found. One that could not
+ * run wrote nothing, so whatever is in its folder is from an earlier run and
+ * stays unread.
+ * @param {string} line - the line about the page in the standard input
+ * @param {{ out: string, baseline?: string }} inputs - the report folder, and the baseline the audits were given
+ * @returns {Array<{ id: string, name: string, folder: string, page: string, reportPath: string, failed?: boolean,
  *   counts?: { critical: number, serious: number, moderate: number, minor: number, total: number },
  *   findings?: Array<{ rule: string, severity: string, help: string, helpUrl: string, instances: number, selector: string, location?: string }>,
  *   report?: string }>}
  */
-export function readAudits(out, codes, page) {
+export function readAudits(line, { out, baseline }) {
+  const [folder, a11y, ux, page] = line.split('\t');
+  const codes = { a11y, ux };
   return AUDITS.filter(({ id }) => codes[id]).map(({ id, name, count, findings }) => {
-    const reportPath = join(out, id, `${id}-report.md`);
-    if (codes[id] !== '0' && codes[id] !== '1') return { id, name, reportPath };
-    const raw = readJsonFile(join(out, id, `${id}-raw.json`));
+    const audit = { id, name, folder, page, reportPath: join(out, folder, id, `${id}-report.md`) };
+    if (codes[id] !== '0' && codes[id] !== '1') return audit;
+    const raw = readJsonFile(join(out, folder, id, `${id}-raw.json`));
     // ux-raw.json holds only what counts, but a11y-raw.json also what the baseline accepts.
-    if (id === 'a11y' && page.baseline) raw.violations = newViolations(raw.violations, openBaseline(id, page));
-    return { id, name, reportPath, failed: codes[id] === '1', counts: count(raw), findings: findings(raw), report: readTextFile(reportPath) };
+    if (id === 'a11y' && baseline) raw.violations = newViolations(raw.violations, openBaseline(id, { url: page, baseline }));
+    return { ...audit, failed: codes[id] === '1', counts: count(raw), findings: findings(raw), report: readTextFile(audit.reportPath) };
   });
 }
 
+/** True when the pages are from a list or a glob, even when that came to one page. */
+const isList = (audits) => audits.some((a) => a.folder !== '.');
+
 /**
- * The count outputs, one name=value line each. An audit that did not finish
- * leaves its own empty, because 0 would read as a clean page.
+ * The count outputs, one name=value line each, added up over the pages. An
+ * audit that finished on no page leaves its own empty, because 0 would read as
+ * clean.
  * @param {ReturnType<typeof readAudits>} audits
  * @returns {string}
  */
 export function buildOutputs(audits) {
-  const lines = [];
-  for (const { id } of AUDITS) {
-    const counts = audits.find((a) => a.id === id)?.counts;
-    lines.push(`${id}-critical=${counts?.critical ?? ''}`, `${id}-serious=${counts?.serious ?? ''}`);
-  }
-  const finished = audits.filter((a) => a.counts);
-  lines.push(`violations-total=${finished.length ? finished.reduce((sum, a) => sum + a.counts.total, 0) : ''}`);
+  const add = (list, key) => {
+    const finished = list.filter((a) => a.counts);
+    return finished.length ? finished.reduce((sum, a) => sum + a.counts[key], 0) : '';
+  };
+  const lines = AUDITS.flatMap(({ id }) => ['critical', 'serious'].map((key) => `${id}-${key}=${add(audits.filter((a) => a.id === id), key)}`));
+  lines.push(`violations-total=${add(audits, 'total')}`);
   return `${lines.join('\n')}\n`;
 }
 
-/** The report in at most `max` bytes: all of it, or the lines that fit and where to find the rest. */
-function fitReport({ report, reportPath }, max) {
-  const text = `\n${report}`;
+/** `text` in at most `max` bytes: all of it, or the lines that fit and then `note`. */
+function fit(text, max, note) {
   if (Buffer.byteLength(text) <= max) return text;
-  const note = `\nThe report was cut here to stay under GitHub's size limit for job summaries. The full report is ${mdCodeSpan(reportPath)}.\n`;
   const bytes = Buffer.from(text);
   const end = bytes.lastIndexOf('\n', Math.max(0, max - Buffer.byteLength(note) - 1));
   return bytes.toString('utf8', 0, end + 1) + note;
@@ -122,29 +132,42 @@ function fitReport({ report, reportPath }, max) {
 /**
  * The job summary: a table of counts and results, then the reports of the
  * audits that finished. Long reports share the room and are cut at a line end.
+ * For a list or a glob the table names the folder of each page, and only
+ * reports with findings follow.
  * @param {ReturnType<typeof readAudits>} audits
+ * @param {string} out - the report folder
  * @returns {string}
  */
-export function buildSummary(audits) {
-  const table = ['| Audit | Critical | Serious | Moderate | Minor | Result |', '|---|---|---|---|---|---|'];
-  for (const { name, counts: c, failed } of audits) {
-    table.push(c
+export function buildSummary(audits, out) {
+  const list = isList(audits);
+  const table = [`${list ? '| Folder ' : ''}| Audit | Critical | Serious | Moderate | Minor | Result |`, `${list ? '|---' : ''}|---|---|---|---|---|---|`];
+  for (const { folder, name, counts: c, failed } of audits) {
+    table.push((list ? `| ${mdCodeSpan(folder)} ` : '') + (c
       ? `| ${name} | ${c.critical} | ${c.serious} | ${c.moderate} | ${c.minor} | ${failed ? 'failed' : 'passed'} |`
-      : `| ${name} | | | | | could not run, see the step log |`);
+      : `| ${name} | | | | | could not run, see the step log |`));
   }
-  const head = `${table.join('\n')}\n`;
+  let head = fit(`${table.join('\n')}\n`, SUMMARY_LIMIT / 2, `\nThe table was cut here ${WHY_CUT}.\n`);
 
-  const reports = audits.filter((a) => a.counts);
-  const parts = new Map();
+  const reports = audits.filter((a) => a.counts && (!list || a.counts.total > 0));
+  const shown = reports.slice(0, Math.floor((SUMMARY_LIMIT - Buffer.byteLength(head)) / MIN_REPORT));
+  if (list) {
+    const which = shown.length < reports.length
+      ? `Only the first ${shown.length} of the ${reports.length} with findings are shown here, ${WHY_CUT}.`
+      : 'Only those with findings are shown here.';
+    head += `\nEach page has its reports in its own folder in ${mdCodeSpan(out)}. ${which}\n`;
+  }
+
+  // Named here too, because the runtime UX report of a local page may say no more than index.html.
+  const parts = new Map(shown.map((a) => [a, `${list ? `\n---\n\nPage ${mdCodeSpan(a.page)}, folder ${mdCodeSpan(a.folder)}\n` : ''}\n${a.report}`]));
   let left = SUMMARY_LIMIT - Buffer.byteLength(head);
   // Shortest first: the room it does not need goes to the longer ones.
-  const bySize = reports.toSorted((a, b) => Buffer.byteLength(a.report) - Buffer.byteLength(b.report));
-  bySize.forEach((audit, i) => {
-    const part = fitReport(audit, Math.floor(left / (bySize.length - i)));
+  const bySize = [...parts].sort(([, a], [, b]) => Buffer.byteLength(a) - Buffer.byteLength(b));
+  bySize.forEach(([audit, text], i) => {
+    const part = fit(text, Math.floor(left / (bySize.length - i)), `\nThe report was cut here ${WHY_CUT}. The full report is ${mdCodeSpan(audit.reportPath)}.\n`);
     left -= Buffer.byteLength(part);
     parts.set(audit, part);
   });
-  return head + reports.map((a) => parts.get(a)).join('');
+  return head + [...parts.values()].join('');
 }
 
 // Selectors and file names come from the page. Escaped as GitHub's runner
@@ -183,7 +206,7 @@ function pagePath(target, workspace) {
  * relative to the root of the page. Any other location, and an accessibility
  * finding, which has none, gets the page itself.
  */
-function annotationFile(location, { target, root, workspace }) {
+function annotationFile({ page: target, location }, { root, workspace }) {
   const page = workspace ? pagePath(target, workspace) : null;
   const pageFile = page && workspaceFile(page, workspace);
   if (!pageFile) return {};
@@ -193,16 +216,16 @@ function annotationFile(location, { target, root, workspace }) {
 }
 
 /**
- * One workflow command per failed rule, worst first: an error for a rule that
- * fails its audit at the failOn level, a warning for any other but a minor
- * one. When there are more than GitHub shows, a notice counts the rest.
+ * One workflow command per failed rule and page, worst first: an error for a
+ * rule that fails its audit at the failOn level, a warning for any other but a
+ * minor one. When there are more than GitHub shows, a notice counts the rest.
  * @param {ReturnType<typeof readAudits>} audits
- * @param {{ target: string, root?: string, workspace?: string }} page
- * @param {string} failOn
+ * @param {{ out: string, failOn: string, root?: string, workspace?: string }} inputs
  * @returns {string}
  */
-export function buildAnnotations(audits, page, failOn) {
-  const findings = audits.flatMap((a) => (a.findings ?? []).map((f) => ({ ...f, reportPath: a.reportPath })));
+export function buildAnnotations(audits, { out, failOn, root, workspace }) {
+  const list = isList(audits);
+  const findings = audits.flatMap((a) => (a.findings ?? []).map((f) => ({ ...f, page: a.page, reportPath: a.reportPath })));
   // Without findings failOn may be a level the audits refused.
   if (!findings.length) return '';
   const lines = [];
@@ -216,13 +239,14 @@ export function buildAnnotations(audits, page, failOn) {
       const first = selector.length > MAX_SELECTOR ? `${selector.slice(0, MAX_SELECTOR - 3)}...` : selector;
       // The rule is in the message too, because the log leaves out the title.
       const facts = `${f.rule}, ${f.severity}, ${f.instances} instance${f.instances === 1 ? '' : 's'}`;
-      lines.push(command(level, { ...annotationFile(f.location, page), title: f.rule },
-        `${f.help.replace(/\.$/, '')} (${facts}). First: ${first}. Help: ${f.helpUrl}`));
+      const where = list ? `Page: ${f.page}. First: ${first}` : `First: ${first}`;
+      lines.push(command(level, { ...annotationFile(f, { root, workspace }), title: f.rule },
+        `${f.help.replace(/\.$/, '')} (${facts}). ${where}. Help: ${f.helpUrl}`));
     }
     left.push(...ranked.slice(MAX_PER_LEVEL));
   }
   if (left.length) {
-    const reports = [...new Set(left.map((f) => f.reportPath))].join(' and ');
+    const reports = list ? `the reports in ${out}` : [...new Set(left.map((f) => f.reportPath))].join(' and ');
     lines.push(command('notice', { title: 'atelier' },
       `${left.length} failed rule${left.length === 1 ? ' was' : 's were'} left out, because GitHub shows at most ${MAX_PER_LEVEL} errors and ${MAX_PER_LEVEL} warnings per step. See ${reports}.`));
   }
@@ -230,19 +254,18 @@ export function buildAnnotations(audits, page, failOn) {
 }
 
 /**
+ * @param {string} input - the standard input
  * @param {NodeJS.ProcessEnv} [env]
  * @param {{ stdout?: { write(s: string): unknown }, stderr?: { write(s: string): unknown } }} [io]
  * @returns {number} 0, or 2 when a report could not be read or a result not written.
  */
-export function main(env = process.env, { stdout = process.stdout, stderr = process.stderr } = {}) {
+export function main(input, env = process.env, { stdout = process.stdout, stderr = process.stderr } = {}) {
   try {
-    const audits = readAudits(env.OUT, { a11y: env.A11Y_CODE, ux: env.UX_CODE }, { url: env.TARGET, baseline: env.BASELINE });
+    const inputs = { out: env.OUT, baseline: env.BASELINE, failOn: env.FAIL_ON || DEFAULT_FAIL_ON, root: env.ROOT, workspace: env.GITHUB_WORKSPACE };
+    const audits = input.split('\n').filter(Boolean).flatMap((line) => readAudits(line, inputs));
     appendFileSync(env.GITHUB_OUTPUT, buildOutputs(audits));
-    appendFileSync(env.GITHUB_STEP_SUMMARY, buildSummary(audits));
-    if (env.ANNOTATIONS !== 'false') {
-      const page = { target: env.TARGET, root: env.ROOT, workspace: env.GITHUB_WORKSPACE };
-      stdout.write(buildAnnotations(audits, page, env.FAIL_ON || DEFAULT_FAIL_ON));
-    }
+    appendFileSync(env.GITHUB_STEP_SUMMARY, buildSummary(audits, env.OUT));
+    if (env.ANNOTATIONS !== 'false') stdout.write(buildAnnotations(audits, inputs));
     return 0;
   } catch (err) {
     stderr.write(`${formatError(err)}\n`);
@@ -250,4 +273,4 @@ export function main(env = process.env, { stdout = process.stdout, stderr = proc
   }
 }
 
-if (isMain(import.meta.url)) process.exitCode = main();
+if (isMain(import.meta.url)) process.exitCode = main(readFileSync(0, 'utf8'));

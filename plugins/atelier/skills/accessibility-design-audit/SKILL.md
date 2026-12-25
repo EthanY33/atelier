@@ -58,6 +58,7 @@ Nothing is written when the audit cannot run. Existing reports in `outDir` are o
 
 ## Notes
 
+- One run audits one page. For several, run the CLI once per page and give each its own `--out`, because the next run into the same folder overwrites the reports.
 - The page is audited after its load event, network idle (bounded by the settle timeout) and `document.fonts.ready`, so late stylesheets and web fonts count toward contrast.
 - Needs Playwright Chromium. When it is missing the error prints the exact install command (`npx playwright@<version> install chromium`).
 - axe covers only part of WCAG. Rules under `incomplete` in the raw JSON need a manual check, as do keyboard flow, focus order and screen reader output.
