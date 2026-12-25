@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Repository tooling only, nothing ships: the workflows pin every third-party GitHub Action to a commit and `npm run check:versions` fails on one that is not. The weekly audit now also covers the root dev dependencies, and its outdated report no longer lists every plugin pin as MISSING.
+
 ## [1.1.1] - 2026-12-22
 
 A security and bug-fix release. Four behavior changes are marked under Security. The one most likely to need something from you: a local page that loads files from outside its own folder now has them blocked. Pass `--root` (in the GitHub Action, `root`) to widen the folder.
