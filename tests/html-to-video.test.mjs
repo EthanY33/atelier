@@ -5,7 +5,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { checkWebpEncoder, findOnPath as legacyFindOnPath, recordHtml, runCli } from '../plugins/atelier/skills/html-to-video/index.mjs';
+import { checkWebpEncoder, findOnPath as legacyFindOnPath, recordHtml, runCli, videoCodecArgs } from '../plugins/atelier/skills/html-to-video/index.mjs';
 import { localFileScope, localFileVerdict, restrictLocalFiles } from '../plugins/atelier/skills/html-to-video/local-files.mjs';
 import { findOnPath, launchChromium, PreflightError } from '../plugins/atelier/lib/preflight.mjs';
 import { sharp } from './helpers/plugin-deps.mjs';
@@ -225,6 +225,29 @@ const SIMPLE_HTML = `<!DOCTYPE html>
 <style>body { background: #110f1b; color: #f2cc8f; font-family: sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; } h1 { font-size: 3rem; }</style>
 </head><body><h1>TideWane</h1></body></html>`;
 
+// Red while it loads, blue once #ready is in the DOM. The script decides when to call ready().
+const appHtml = (script) => `<!DOCTYPE html><html><head><style>
+body { margin: 0; background: rgb(255,0,0); }
+body:has(#ready) { background: rgb(0,0,255); }</style></head><body><script>
+const ready = () => document.body.insertAdjacentHTML('beforeend', '<i id="ready"></i>');
+${script}
+</script></body></html>`;
+
+// At 500 ms #ready appears, a bar that grows over 1 s (CSS), and bar b starts to do the same
+// (requestAnimationFrame). Bar c has grown over 2 s since the page loaded.
+const READY_BARS_HTML = `<!DOCTYPE html><html><head><style>${BAR_STYLE}
+#ready { top: 0; animation: grow 1000ms linear forwards; }
+#c { animation: grow 2000ms linear forwards; }</style></head><body><div class="bar" id="b"></div><div class="bar" id="c"></div><script>
+setTimeout(() => {
+  const t0 = performance.now();
+  document.body.insertAdjacentHTML('beforeend', '<div class="bar" id="ready"></div>');
+  requestAnimationFrame(function loop(ts) {
+    document.getElementById('b').style.transform = 'scaleX(' + Math.min(1, (ts - t0) / 1000) + ')';
+    requestAnimationFrame(loop);
+  });
+}, 500);
+</script></body></html>`;
+
 const RED_HTML = '<!DOCTYPE html><html><body style="margin:0;background:rgb(255,0,0)"></body></html>';
 const BLUE_HTML = '<!DOCTYPE html><html><body style="margin:0;background:rgb(0,0,255)"></body></html>';
 
@@ -286,6 +309,23 @@ describe('recordHtml option validation', () => {
     [{ outWidth: 161, width: 160, outPath: 'clip.webp' }, /outWidth must be an integer from 1 to 160/],
     [{ outWidth: 0, outPath: 'clip.webp' }, /outWidth must be an integer/],
     [{ outWidth: '80', outPath: 'clip.gif' }, /outWidth must be an integer .*, got "80"/],
+    [{ outWidth: 321, width: 160, scale: 2, outPath: 'clip.gif' }, /outWidth must be an integer from 1 to 320, the captured width/],
+    [{ scale: 0.5 }, /scale must be a number from 1 to 4, got 0\.5/],
+    [{ scale: 8 }, /scale must be a number from 1 to 4, got 8/],
+    [{ scale: Number.NaN }, /scale must be a number from 1 to 4, got NaN/],
+    [{ scale: '2' }, /scale must be a number from 1 to 4, got "2"/],
+    [{ width: 161, scale: 1.5, outPath: 'clip.webm' }, /width 161 x scale 1\.5 is 241\.5 px, but it must be a whole number of at most 8192/],
+    [{ height: 722, scale: 1.5 }, /height 722 x scale 1\.5 is 1083 px, but it must be a whole number of at most 8192, and even for MP4/],
+    [{ width: 4097, scale: 2, outPath: 'clip.webm' }, /width 4097 x scale 2 is 8194 px/],
+    [{ colorScheme: 'blue' }, /colorScheme must be "light" or "dark", got "blue"/],
+    [{ crf: 52 }, /crf must be a whole number from 0 to 51 for MP4, got 52/],
+    [{ crf: 64, outPath: 'clip.webm' }, /crf must be a whole number from 0 to 63 for WebM, got 64/],
+    [{ crf: 20.5 }, /crf must be a whole number/],
+    [{ crf: '20' }, /crf must be a whole number .*, got "20"/],
+    [{ crf: 20, outPath: 'clip.gif' }, /crf is for MP4 and WebM only/],
+    [{ crf: 20, outPath: 'clip.webp' }, /crf is for MP4 and WebM only/],
+    [{ waitFor: ' ' }, /waitFor must be a CSS selector, got " "/],
+    [{ waitFor: 5 }, /waitFor must be a CSS selector, got 5/],
     [{ format: 'mp4', outPath: 'clip.webm' }, /does not match the output extension/],
     [{ format: 'webm', outPath: 'clip.MP4' }, /does not match the output extension/],
     [{ audioSource: 'track.wav' }, /audioSource must be a function/],
@@ -357,6 +397,13 @@ describe('recordHtml option validation', () => {
     expect(contexts).toBe(0);
     expect(leaked).toEqual([]);
     expect(existsSync(join(tmp, 'out'))).toBe(false);
+  });
+
+  it('without crf the encoder arguments are the ones 1.1 used', () => {
+    expect(videoCodecArgs('mp4')).toEqual(['-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p']);
+    expect(videoCodecArgs('webm')).toEqual(['-c:v', 'libvpx-vp9', '-b:v', '2M', '-pix_fmt', 'yuv420p']);
+    expect(videoCodecArgs('mp4', 0)).toEqual(['-c:v', 'libx264', '-preset', 'medium', '-crf', '0', '-pix_fmt', 'yuv420p']);
+    expect(videoCodecArgs('webm', 40)).toEqual(['-c:v', 'libvpx-vp9', '-crf', '40', '-b:v', '0', '-pix_fmt', 'yuv420p']);
   });
 
   it('the encoder check rejects an ffmpeg that lists no libwebp_anim', () => {
@@ -671,6 +718,162 @@ describe.skipIf(!hasFfmpeg)('recordHtml', () => {
       const d = edgeX(frames, f, 70, width);
       expect(Math.abs(d - progress(f * 100, 250)), `rAF-started at ${f * 100} ms: edge ${d}`).toBeLessThanOrEqual(2);
     }
+  });
+
+  /** The color in the middle of the first frame of a 64x48 clip, and nothing left behind. */
+  async function firstColor(url, options = {}) {
+    const outPath = join(tmp, 'first.mp4');
+    const leaked = await withPrivateTemp(async () => {
+      await recordHtml({ url, duration: 0.1, width: 64, height: 48, fps: 10, outPath, browser, ...options });
+    });
+    expect(leaked).toEqual([]);
+    return decodeFrames(outPath, 64, 48).px(0, 32, 24);
+  }
+
+  it.skipIf(!hasProbe)('scale records more pixels and leaves the page layout alone', async () => {
+    // Blue only when the page is 160 px wide on a screen with more pixels.
+    const page = writeHtml('scale.html', '<!DOCTYPE html><html><head><style>body { margin: 0; background: rgb(255,0,0); } @media (width: 160px) and (min-resolution: 1.05dppx) { body { background: rgb(0,0,255); } }</style></head><body></body></html>');
+    // 85 x 2.8 is 237.99999999999997 in floating point, and still a whole number. The page stays
+    // 85 px high, because MP4 only needs the frame to be even.
+    for (const [height, scale, size] of [[90, 2, [320, 180]], [120, 1.5, [240, 180]], [85, 2.8, [448, 238]]]) {
+      const outPath = join(tmp, `scale-${scale}.mp4`);
+      await recordHtml({ url: page, duration: 0.1, width: 160, height, fps: 10, scale, outPath, browser });
+      const { video } = probe(outPath);
+      expect([video.width, video.height]).toEqual(size);
+      const [w, h] = size;
+      const corner = decodeFrames(outPath, w, h).px(0, w - 1, h - 1);
+      expect(isBlue(corner), `last pixel at scale ${scale}: ${corner}`).toBe(true);
+    }
+    // A GIF is as wide as the captured frame, or as outWidth says, up to that.
+    for (const [outWidth, size] of [[undefined, { width: 320, height: 180 }], [240, { width: 240, height: 135 }]]) {
+      const gif = join(tmp, 'scale.gif');
+      await recordHtml({ url: page, duration: 0.1, width: 160, height: 90, scale: 2, outWidth, outPath: gif, browser });
+      expect(await readImage(gif).metadata()).toMatchObject(size);
+    }
+  });
+
+  it('colorScheme sets what prefers-color-scheme matches, light without it', async () => {
+    const page = writeHtml('scheme.html', '<!DOCTYPE html><html><head><style>body { margin: 0; background: rgb(255,0,0); } @media (prefers-color-scheme: dark) { body { background: rgb(0,0,255); } }</style></head><body></body></html>');
+    expect(isBlue(await firstColor(page, { colorScheme: 'dark' }))).toBe(true);
+    expect(isRed(await firstColor(page, { colorScheme: 'light' }))).toBe(true);
+    expect(isRed(await firstColor(page))).toBe(true);
+  });
+
+  it('a higher crf gives a smaller MP4 and WebM', async () => {
+    // Noise in every frame, the same in every recording.
+    const page = writeHtml('noise.html', `<!DOCTYPE html><html><body style="margin:0"><canvas id="c" width="160" height="90"></canvas><script>
+      const g = document.getElementById('c').getContext('2d');
+      let seed = 1;
+      requestAnimationFrame(function loop() {
+        const image = g.createImageData(160, 90);
+        for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : (seed = (seed * 48271) % 2147483647) & 255;
+        g.putImageData(image, 0, 0);
+        requestAnimationFrame(loop);
+      });
+    </script></body></html>`);
+    for (const ext of ['mp4', 'webm']) {
+      const bytes = [];
+      for (const crf of [10, 40]) {
+        const outPath = join(tmp, `crf-${crf}.${ext}`);
+        await recordHtml({ url: page, duration: 0.5, width: 160, height: 90, fps: 10, crf, outPath, browser });
+        bytes.push(statSync(outPath).size);
+      }
+      expect(bytes[1], `.${ext} at crf 10 and 40: ${bytes}`).toBeLessThan(bytes[0]);
+    }
+  });
+
+  it('waitFor takes the first frame once the selector is in the DOM', async () => {
+    expect(isRed(await firstColor(writeHtml('app.html', appHtml('setTimeout(ready, 500);'))))).toBe(true);
+    const scripts = {
+      'a timer': 'setTimeout(ready, 500);',
+      // Turns red again if two callbacks ever get the same time.
+      requestAnimationFrame: `let n = 0, last = -1;
+        requestAnimationFrame(function loop(ts) {
+          if (++n === 30) ready();
+          if (ts <= last) document.getElementById('ready')?.remove();
+          last = ts;
+          requestAnimationFrame(loop);
+        });`,
+      'the page as it loads': 'ready();',
+      'a timer, after an error in another one': "setTimeout(() => { throw new Error('page bug'); }, 50); setTimeout(ready, 100);",
+    };
+    for (const [by, script] of Object.entries(scripts)) {
+      const color = await firstColor(writeHtml('app.html', appHtml(script)), { waitFor: '#ready' });
+      expect(isBlue(color), `#ready added by ${by}: ${color}`).toBe(true);
+    }
+  });
+
+  it('waitFor waits for a slow request and follows a navigation', async () => {
+    const pages = {
+      // Page time that ran faster than real time would reach the 1.5 s limit before the answer arrives.
+      '/': appHtml("const limit = new AbortController(); setTimeout(() => limit.abort(), 1500); fetch('/data', { signal: limit.signal }).then((r) => r.text()).then(ready);"),
+      '/moves': appHtml("setTimeout(() => { location.href = '/app'; }, 100);"),
+      '/app': appHtml('setTimeout(ready, 100);'),
+    };
+    const server = await serve((req, res) => {
+      res.setHeader('content-type', 'text/html');
+      setTimeout(() => res.end(pages[req.url] ?? 'data'), req.url === '/data' ? 700 : 0);
+    });
+    try {
+      for (const path of ['/', '/moves']) {
+        const color = await firstColor(server.base + path, { waitFor: '#ready' });
+        expect(isBlue(color), `${path}: ${color}`).toBe(true);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('after waitFor, frame N still shows the page N / fps seconds after the first frame', async () => {
+    const width = 320;
+    const outPath = join(tmp, 'ready.mp4');
+    await recordHtml({ url: writeHtml('ready.html', READY_BARS_HTML), duration: 1, width, height: 60, fps: 10, outPath, waitFor: '#ready', browser });
+    const frames = decodeFrames(outPath, width, 60);
+    expect(frames.count).toBe(10);
+    // Page time runs in steps of 16 ms, so #ready (500 ms) is found at 512 ms.
+    const bars = [
+      ['#ready (CSS), first drawn in frame 0', 10, (ms) => ms / 1000],
+      ['b (requestAnimationFrame), started at 500 ms', 30, (ms) => (ms + 12) / 1000],
+      ['c (CSS), started at 0 ms', 50, (ms) => (ms + 512) / 2000],
+    ];
+    for (const [name, y, grown] of bars) {
+      for (let f = 0; f < 10; f++) {
+        const edge = edgeX(frames, f, y, width);
+        const expected = width * grown(f * 100);
+        expect(Math.abs(edge - expected), `bar ${name}, frame ${f}: edge ${edge}, expected ${expected}`).toBeLessThanOrEqual(2);
+      }
+    }
+  });
+
+  it('waitFor gives up after timeoutMs, names a bad selector, and stops when aborted', async () => {
+    const page = writeHtml('page.html', RED_HTML);
+    // The only file with #never is outside the folder of this page, so it cannot get there.
+    mkdirSync(join(tmp, 'site'));
+    mkdirSync(join(tmp, 'elsewhere'));
+    writeFileSync(join(tmp, 'elsewhere', 'secret.html'), '<i id="never"></i>', 'utf8');
+    const leaves = join(tmp, 'site', 'index.html');
+    writeFileSync(leaves, appHtml("setTimeout(() => { location.href = '../elsewhere/secret.html'; }, 100);"), 'utf8');
+    const outPath = join(tmp, 'never.mp4');
+    const small = { url: page, duration: 0.1, width: 64, height: 48, fps: 10, outPath, browser };
+    const warnings = [];
+    const controller = new AbortController();
+    const reason = new Error('Recording cancelled');
+    const errors = [];
+    const leaked = await withPrivateTemp(async () => {
+      errors.push(await recordHtml({ ...small, url: leaves, waitFor: '#never', timeoutMs: 3000, onWarning: (m) => warnings.push(m) }).catch((e) => e));
+      errors.push(await recordHtml({ ...small, waitFor: 'main[[[' }).catch((e) => e));
+      const timer = setTimeout(() => controller.abort(reason), 400);
+      errors.push(await recordHtml({ ...small, waitFor: '#never', signal: controller.signal }).catch((e) => e));
+      clearTimeout(timer);
+    });
+    expect(errors[0].message).toBe('wait-for selector "#never" did not appear within 3000 ms (raise --timeout or timeoutMs for slow pages)');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^blocked local file .*secret\.html/);
+    expect(errors[1].message).toMatch(/^wait-for selector "main\[\[\[" failed: .*main\[\[\[/);
+    expect(errors[1].message).not.toMatch(/[\n\x1b]/);
+    expect(errors[2]).toBe(reason);
+    expect(leaked).toEqual([]);
+    expect(existsSync(outPath)).toBe(false);
   });
 
   it('refuses a page that answers HTTP 4xx or 5xx unless allowHttpError is set', async () => {
@@ -1142,6 +1345,12 @@ describe('html-to-video CLI', () => {
     [['a.html', 'b.gif', '--width', '160', '--out-width', '161'], /outWidth must be an integer from 1 to 160/],
     [['a.html', 'b.webp', '--out-width', 'half'], /--out-width must be a number, got "half"/],
     [['a.html', 'b.mp4', '--out-width', '80'], /outWidth is for GIF and WebP/],
+    [['a.html', 'b.mp4', '--scale', '8'], /scale must be a number from 1 to 4, got 8/],
+    [['a.html', 'b.mp4', '--scale', '2x'], /--scale must be a number, got "2x"/],
+    [['a.html', 'b.mp4', '--color-scheme', 'blue'], /colorScheme must be "light" or "dark", got "blue"/],
+    [['a.html', 'b.mp4', '--crf', '60'], /crf must be a whole number from 0 to 51 for MP4, got 60/],
+    [['a.html', 'b.gif', '--crf', '20'], /crf is for MP4 and WebM only/],
+    [['a.html', 'b.mp4', '--wait-for', ''], /waitFor must be a CSS selector, got ""/],
     [['a.html', 'b.mp4', '--timeout', 'soon'], /--timeout must be a number, got "soon"/],
     [['a.html', 'b.mp4', '--timeout', '0'], /timeoutMs must be a positive number, got 0/],
     [['a.html', 'b.mp4', '--root', ''], /root must be a directory path, got ""/],
@@ -1219,6 +1428,29 @@ describe('html-to-video CLI', () => {
     expect([video.width, video.height]).toEqual([162, 90]);
     expect(Number(video.nb_read_frames)).toBe(5);
     expect(audio.codec_name).toBe('aac');
+  });
+
+  it.skipIf(!hasProbe)('records with --scale, --color-scheme, --crf and --wait-for; a selector that never appears exits 2', async () => {
+    // Blue only in dark mode, and only once #ready is there.
+    const page = writeHtml('app.html', `<!DOCTYPE html><html><head><style>
+      body { margin: 0; background: rgb(255,0,0); }
+      @media (prefers-color-scheme: dark) { body:has(#ready) { background: rgb(0,0,255); } }</style></head><body>
+      <script>setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<i id="ready"></i>'), 200);</script></body></html>`);
+    const outPath = join(tmp, 'app.mp4');
+    const size = ['0.1', '--fps', '10', '--width', '64', '--height', '48'];
+    const { out, io } = capture();
+    const code = await runCli([page, outPath, ...size, '--scale', '2', '--color-scheme', 'dark', '--crf', '30', '--wait-for', '#ready'], io);
+    expect(code, out.stderr).toBe(0);
+    expect(out).toEqual({ stdout: `Video written to: ${outPath}\n`, stderr: '' });
+    const { video } = probe(outPath);
+    expect([video.width, video.height]).toEqual([128, 96]);
+    expect(isBlue(decodeFrames(outPath, 128, 96).px(0, 64, 48))).toBe(true);
+
+    const never = capture();
+    const missing = join(tmp, 'never.mp4');
+    expect(await runCli([page, missing, ...size, '--wait-for', '#never', '--timeout', '3000'], never.io)).toBe(2);
+    expect(never.out).toEqual({ stdout: '', stderr: 'atelier: wait-for selector "#never" did not appear within 3000 ms (raise --timeout or timeoutMs for slow pages)\n' });
+    expect(existsSync(missing)).toBe(false);
   });
 
   it.skipIf(!hasFfmpeg)('records a GIF with --out-width', async () => {

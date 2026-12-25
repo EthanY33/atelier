@@ -12,6 +12,7 @@ node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" video http://localhost:5173/trailer.htm
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" video demo/page.html dist/demo.webm --fps 60 --poster
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" video demo/page.html dist/trailer.mp4 12 --audio score.wav
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" video demo/page.html dist/demo.gif 5 --out-width 640
+node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" video http://localhost:5173/app dist/app.mp4 8 --scale 1.5 --color-scheme dark --wait-for "#app main"
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" video --help
 ```
 
@@ -43,11 +44,15 @@ API name first, then the CLI form.
 - `duration` (`[seconds]` or `-d, --duration`): seconds of page time, default 5. Frames = round(duration x fps), at least 1.
 - `fps` (`--fps`): default 30, max 240. For GIF the default is 15 and the max 50, and for WebP the max is 90: browsers hold an image frame of 10 ms or less for about 100 ms, so a faster file would play in slow motion. GIF delays are whole hundredths of a second.
 - `width`, `height` (`--width`, `--height`): default 1280x720, integers 1 to 8192. MP4 needs even sizes, so an odd value is rounded up by 1 px and the page is laid out at that size (the CLI prints a note). The other formats keep odd sizes.
-- `outWidth` (`--out-width`): GIF and WebP only. Width of the file in px, an integer up to the captured width (the default); the height follows. This makes the file smaller, while a lower `width` would change the page layout. The poster keeps the captured size.
+- `scale` (`--scale`): pixels per CSS px, a number from 1 to 4, default 1. The page keeps its `width` x `height` layout and is recorded at that size times `scale`: 1280x720 at 1.5 gives a sharp 1920x1080. Both results must be whole numbers of at most 8192, and even for MP4; they are not rounded.
+- `outWidth` (`--out-width`): GIF and WebP only. Width of the file in px, an integer up to the captured width (`width` x `scale`, the default); the height follows. This makes the file smaller, while a lower `width` would change the page layout. The poster keeps the captured size.
 - `format` (`-f, --format`): `mp4`, `webm`, `gif` or `webp`. Must agree with one of those four extensions; a mismatch is an error, except that `mp4` and `webm` win over a `.gif` or `.webp` name.
+- `crf` (`--crf`): quality, a whole number where lower is better and larger: 0 to 51 for MP4 (default 20; 0 is lossless, which many players cannot play), 0 to 63 for WebM (default 2 Mbit/s instead). Not for GIF and WebP.
+- `colorScheme` (`--color-scheme`): `light` or `dark`, what `prefers-color-scheme` matches. Default light.
 - `poster` (`--poster`): also write `<name>-poster.jpg` (the first frame) next to the video.
 - `audioSource(wavPath)` (`--audio <file>`): MP4 and WebM only, see Audio below.
-- `timeoutMs` (`--timeout <ms>`): how long to wait for navigation and the page's `load` event. Default 30000.
+- `waitFor` (`--wait-for <selector>`): start recording once this CSS selector is in the DOM, for an app that shows its content after `load` (see Timing). If it does not appear within `timeoutMs`, nothing is recorded.
+- `timeoutMs` (`--timeout <ms>`): how long to wait for navigation and the page's `load` event, and then for `waitFor`. Default 30000.
 - `allowHttpError` (`--allow-http-error`): record a page that answers HTTP 4xx or 5xx instead of failing. Without it such a page is a runtime error, so a mistyped dev-server URL does not turn into a clip of the error page.
 - `root` (`--root <dir>`): for a local page, the folder whose files the page may load. Default: the HTML file's folder. Files outside it, dot-named files and folders (`.env`, `.git/`) and `file:` URLs on another host do not load, and the first five are reported as `atelier: warning: blocked local file ...` on stderr (one more line says when others were blocked). Pass the site or build folder when the page uses `../` assets (it must contain the page), never a home folder: whatever the page frames from under it ends up in the video.
 - `onWarning` (API only): a function that receives those warnings instead of stderr.
@@ -62,7 +67,7 @@ API name first, then the CLI form.
 ## Exit codes
 
 - `0`: video written.
-- `2`: usage error (message and usage on stderr) or runtime failure (one `atelier: ...` line, plus a `Fix:` line when ffmpeg, its WebP encoder or Chromium is missing). Runtime failures include a page that answers HTTP 4xx or 5xx (`<url> answered HTTP 404 Not Found; ...`), a URL that cannot be opened (`could not open <url>: ...`) and a page that misses its `load` event within the timeout.
+- `2`: usage error (message and usage on stderr) or runtime failure (one `atelier: ...` line, plus a `Fix:` line when ffmpeg, its WebP encoder or Chromium is missing). Runtime failures include a page that answers HTTP 4xx or 5xx (`<url> answered HTTP 404 Not Found; ...`), a URL that cannot be opened (`could not open <url>: ...`) and a page that misses its `load` event or never shows the `--wait-for` selector within the timeout.
 
 ## Notes
 
@@ -70,12 +75,13 @@ API name first, then the CLI form.
 
 Capture runs on a virtual clock: frame N shows the page exactly N / fps seconds after the first frame, however long each screenshot takes. The video is `duration` long and animations play at their authored speed.
 - The first frame is taken after the `load` event and `document.fonts.ready`. Page timers are frozen during load, so page time 0 is the first frame.
+- With `waitFor`, page time runs after `load` without being recorded, in steps of 16 ms and never faster than real time, until the selector is in the DOM. The first frame is taken there, and frame N is still N / fps seconds after it.
 - Between frames the clock advances 1000 / fps ms in equal sub-steps of at most 1/60 s (2 per frame at 30 fps, 1 at 60 fps and above); the last sub-step lands on the frame time.
 - JS time (`Date`, `performance.now`, `setTimeout`, `setInterval`) runs on Playwright's fake clock, run forward to each sub-step.
 - `requestAnimationFrame` callbacks run once per sub-step, so at least 60 times per page second, with the sub-step time as their timestamp. The last run before each frame gets that frame's exact time, so canvas, GSAP or three.js motion lines up with CSS animations.
 - CSS animations, CSS transitions and Web Animations are frozen when created and stepped at every sub-step, honoring `playbackRate` and page seeks. An animation the page pauses stays paused where it was. SVG SMIL is seeked with `setCurrentTime`.
 - A CSS animation, transition or Web Animation that starts between sub-steps (from a timer or an event) begins at the next sub-step, so it can trail JS-timed content by up to 17 ms, as on a 60 Hz display. One started inside a `requestAnimationFrame` callback begins at that callback's time.
-- Not on the virtual clock: `<video>` and `<audio>` playback, Web Workers, scroll-driven animations, CSS animations inside cross-origin iframes, and `document.timeline.currentTime`. Content fetched after `load` appears at whichever frame is being captured when it arrives.
+- Not on the virtual clock: `<video>` and `<audio>` playback, Web Workers, scroll-driven animations, CSS animations inside cross-origin iframes, and `document.timeline.currentTime`. Content fetched after `load` appears at whichever frame is being captured when it arrives; use `waitFor` to start after it.
 - ffmpeg is resolved on PATH (never through a shell) before Chromium launches, so a missing ffmpeg fails immediately. For WebP the `libwebp_anim` encoder is checked then too, because some builds have none (Homebrew's `ffmpeg`; its `ffmpeg-full` has it). A `.gif` does not need it.
 
 ### Audio

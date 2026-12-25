@@ -389,22 +389,26 @@ This section applies to `accessibility-design-audit` and `html-to-video` alike. 
   | `duration` | `5` | Seconds of page time; frames = round(duration x fps), at least 1 |
   | `fps` | `30`; GIF `15` | Frames per second, at most 240; GIF at most 50, WebP at most 90 |
   | `width`, `height` | `1280`, `720` | Viewport size, integers 1 to 8192. MP4 rounds an odd value up by 1 px. |
-  | `outWidth` | the captured width | GIF and WebP only: width of the file in px, an integer from 1 to the captured width. The height follows. The page layout and the poster do not change. |
+  | `scale` | `1` | Pixels per CSS px, a number from 1 to 4. The page keeps its layout and a frame is `width` x `scale` by `height` x `scale` px. Both must be whole numbers of at most 8192, and even for MP4. |
+  | `outWidth` | the captured width | GIF and WebP only: width of the file in px, an integer from 1 to the captured width (`width` x `scale`). The height follows. The page layout and the poster do not change. |
   | `format` | from the extension, else `'mp4'` | `'mp4'`, `'webm'`, `'gif'` or `'webp'`; must agree with a `.mp4`, `.webm`, `.gif` or `.webp` extension, except that `'mp4'` and `'webm'` win over `.gif` and `.webp` |
+  | `crf` | `20` for MP4; none for WebM, which aims for 2 Mbit/s | Quality, a whole number where lower is better and larger: 0 to 51 for MP4, 0 to 63 for WebM. A `TypeError` with GIF and WebP. |
+  | `colorScheme` | `'light'` | `'light'` or `'dark'`, what `prefers-color-scheme` matches |
   | `poster` | `false` | Also write `<name>-poster.jpg` (the first frame) next to the video |
   | `audioSource` | none | `(wavPath: string) => void or Promise<void>`; must write a WAV at `wavPath` (48 kHz 16-bit PCM recommended). Audio is encoded to AAC (MP4) or Opus (WebM) and the output ends with the shorter stream. GIF and WebP have no sound, so it is a `TypeError` with them. |
-  | `timeoutMs` | `30000` | Navigation and load event timeout |
+  | `waitFor` | none | CSS selector that must be in the DOM before the first frame. After the load event, page time runs, never faster than real time, until it is; frame N is still N/fps seconds after the first frame. |
+  | `timeoutMs` | `30000` | Navigation and load event timeout, and then the `waitFor` timeout |
   | `allowHttpError` | `false` | Record a page that answers HTTP 4xx or 5xx |
   | `root` | the HTML file's folder | Local pages only: the folder whose files the page may load; see [Local pages](#local-pages) |
   | `onWarning` | print to stderr | `(message: string) => void`; called once per blocked local file for the first five, then once more to say that others were blocked and are not listed |
   | `browser` | launch one | A Playwright Chromium `Browser` to reuse; it is left open |
   | `signal` | none | `AbortSignal`; aborting stops the capture or encode, removes the temp files and rejects with the abort reason |
 
-  Throws a `TypeError` for an invalid option before any work starts. Throws `FFMPEG_MISSING` or, for WebP, `WEBP_ENCODER_MISSING` (both checked before Chromium launches), `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` for a missing prerequisite, and an `Error` for a page that answers HTTP 4xx or 5xx, cannot be opened or misses its load event, a `root` that does not exist or does not contain the page, or an `audioSource` that writes an empty file.
+  Throws a `TypeError` for an invalid option before any work starts. Throws `FFMPEG_MISSING` or, for WebP, `WEBP_ENCODER_MISSING` (both checked before Chromium launches), `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` or `CHROMIUM_DEPS_MISSING` for a missing prerequisite, and an `Error` for a page that answers HTTP 4xx or 5xx, cannot be opened, misses its load event or never shows the `waitFor` selector, a `waitFor` that is not a valid selector, a `root` that does not exist or does not contain the page, or an `audioSource` that writes an empty file.
 - `findOnPath`. Re-export of the shared [`findOnPath`](#preflightmjs), kept for 0.2 callers.
 - `runCli(argv?: string[], { stdout?, stderr? }?): Promise<number>`. `stdout` and `stderr` are objects with `write(s)`. The first Ctrl+C aborts the recording and cleans up.
 
-`checkWebpEncoder` is also exported, for the tests; it is not covered.
+`checkWebpEncoder` and `videoCodecArgs` are also exported, for the tests; they are not covered.
 
 ### CLI
 
@@ -412,7 +416,7 @@ This section applies to `accessibility-design-audit` and `html-to-video` alike. 
 atelier video <url|file.html> <out.mp4|.webm|.gif|.webp> [seconds] [options]
 ```
 
-`-d, --duration <s>` (same as `[seconds]`; give one), `--fps <n>`, `--width <px>`, `--height <px>`, `--out-width <px>` (GIF and WebP only), `-f, --format <mp4|webm|gif|webp>`, `--poster`, `--audio <file>` (MP4 and WebM only; copied in as the audio track; any format ffmpeg reads), `--timeout <ms>`, `--allow-http-error`, `--root <dir>`. stdout: `Video written to: <path>`, and `Poster written to: <path>` with `--poster`.
+`-d, --duration <s>` (same as `[seconds]`; give one), `--fps <n>`, `--width <px>`, `--height <px>`, `--scale <n>`, `--out-width <px>` (GIF and WebP only), `--color-scheme <light|dark>`, `-f, --format <mp4|webm|gif|webp>`, `--crf <n>` (MP4 and WebM only), `--poster`, `--audio <file>` (MP4 and WebM only; copied in as the audio track; any format ffmpeg reads), `--wait-for <selector>`, `--timeout <ms>`, `--allow-http-error`, `--root <dir>`. stdout: `Video written to: <path>`, and `Poster written to: <path>` with `--poster`.
 
 Exit codes: 0 video written; 2 usage or runtime error.
 
