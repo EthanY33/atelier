@@ -170,7 +170,33 @@ jobs:
 | `root` | the HTML file's folder | Folder whose files a local page may load. Set it to the build folder when pages load `../` assets, or the audits skip those files. Ignored for http(s) targets |
 | `out` | `atelier-reports` | Report directory; the `report-dir` output points to it |
 
-The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise, installs the plugin's dependencies and Chromium, then writes `<out>/a11y/` and `<out>/ux/` and appends both reports to the job summary. The step fails with the highest exit code of the audits it ran. It is tested on `ubuntu-latest`.
+The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise, installs the plugin's dependencies and Chromium, then writes `<out>/a11y/` and `<out>/ux/`. The job summary starts with a table of the counts and the result of each audit, followed by both reports. A long report is cut there to stay under GitHub's 1 MiB limit, and the summary names the full file. The step fails with the highest exit code of the audits it ran. It is tested on `ubuntu-latest`.
+
+Give the step an `id` to use its outputs in later steps:
+
+| Output | Meaning |
+|---|---|
+| `report-dir` | The report directory |
+| `exit-code` | `0` no critical or serious findings, `1` at least one, `2` an audit could not run. Empty when the action failed before the audits, for example while installing Chromium. |
+| `a11y-critical` | Critical rules that failed in the accessibility audit |
+| `a11y-serious` | Serious rules that failed in the accessibility audit |
+| `ux-critical` | Critical rules that failed in the runtime UX audit |
+| `ux-serious` | Serious rules that failed in the runtime UX audit |
+| `violations-total` | Failed rules of every severity, over the audits that finished |
+
+The counts are failed rules, not elements, as on the CLI's `Violations:` line. An audit that was not selected or could not run leaves its counts empty, not `0`.
+
+This example reports findings without failing the job, but still fails it when an audit could not run:
+
+```yaml
+      - uses: EthanY33/atelier@v1
+        id: atelier
+        continue-on-error: true
+        with:
+          target: dist/index.html
+      - if: steps.atelier.outcome == 'failure' && steps.atelier.outputs.exit-code != '1'
+        run: exit 1
+```
 
 `@v1` follows the newest 1.x release, which may add runtime-ux rules. To keep the gate fixed, pin a release: `EthanY33/atelier@v1.1.1`.
 

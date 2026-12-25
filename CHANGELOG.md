@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Repository tooling only, nothing ships: the workflows pin every third-party GitHub Action to a commit and `npm run check:versions` fails on one that is not. The weekly audit now also covers the root dev dependencies, and its outdated report no longer lists every plugin pin as MISSING.
+### Added
+
+- GitHub Action: new outputs `exit-code`, `a11y-critical`, `a11y-serious`, `ux-critical`, `ux-serious` and `violations-total`, so a later step can tell findings (1) from an audit that could not run (2) and use the counts without parsing the reports. The counts are failed rules, as on the CLI's `Violations:` line, and empty for an audit that was not selected or could not run. `docs/api.md` now covers the Action's inputs and outputs.
+
+### Changed
+
+- GitHub Action: the job summary starts with a table of the counts and the result of each audit, including one that could not run. It only holds the reports of the current run; before, a second run into the same `out` folder repeated the first run's report. It also stays under GitHub's 1 MiB limit: a report that does not fit is cut, and the summary names the full file.
+
 ### Fixed
 
 - runtime-ux-audit: `--timeout` now also raises the time all requests share, which was fixed at 30 seconds. `--timeout 60000` on a page that answers after 35 seconds used to stop at 30 and ask you to raise `--timeout`. All requests together now get 30 seconds, or three times `--timeout` if that is longer, so the default does not change.

@@ -29,6 +29,24 @@ outputs:
   report-dir:
     description: Directory holding a11y-report.md, ux-report.md and their raw JSON.
     value: ${{ inputs.out }}
+  exit-code:
+    description: 0 when there are no critical or serious findings, 1 when there are, 2 when an audit could not run. Empty when the action failed before the audits.
+    value: ${{ steps.audits.outputs.exit-code }}
+  a11y-critical:
+    description: Number of critical rules that failed in the accessibility audit. Empty when it was not selected or could not run.
+    value: ${{ steps.audits.outputs.a11y-critical }}
+  a11y-serious:
+    description: Number of serious rules that failed in the accessibility audit. Empty when it was not selected or could not run.
+    value: ${{ steps.audits.outputs.a11y-serious }}
+  ux-critical:
+    description: Number of critical rules that failed in the runtime-UX audit. Empty when it was not selected or could not run.
+    value: ${{ steps.audits.outputs.ux-critical }}
+  ux-serious:
+    description: Number of serious rules that failed in the runtime-UX audit. Empty when it was not selected or could not run.
+    value: ${{ steps.audits.outputs.ux-serious }}
+  violations-total:
+    description: Number of rules of any severity that failed, over the audits that finished. Empty when none did.
+    value: ${{ steps.audits.outputs.violations-total }}
 
 runs:
   using: composite
@@ -63,6 +81,7 @@ runs:
         (cd "$GITHUB_ACTION_PATH/plugins/atelier" && node node_modules/playwright/cli.js install --with-deps chromium)
 
     - name: Run audits
+      id: audits
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
@@ -74,8 +93,16 @@ runs:
       run: |
         set -u
         cli="$GITHUB_ACTION_PATH/plugins/atelier/bin/atelier"
+        # Every way out of this step sets the exit-code output.
+        finish() {
+          echo "exit-code=$1" >> "$GITHUB_OUTPUT"
+          exit "$1"
+        }
         status=0
         ran=0
+        # Each audit's own exit code, empty when it is not selected.
+        a11y_code=
+        ux_code=
         IFS=',' read -ra list <<< "$(printf '%s' "$AUDITS" | tr '\r\n' ',,')"
         for audit in ${list[@]+"${list[@]}"}; do
           audit="$(echo "$audit" | tr -d '[:space:]')"
@@ -84,23 +111,27 @@ runs:
               ran=$((ran + 1))
               args=("$TARGET" --out "$OUT/a11y")
               [ -n "$ROOT" ] && args+=(--root "$ROOT")
-              node "$cli" a11y "${args[@]}" || status=$(( $? > status ? $? : status )) ;;
+              a11y_code=0
+              node "$cli" a11y "${args[@]}" || a11y_code=$?
+              status=$(( a11y_code > status ? a11y_code : status )) ;;
             ux)
               ran=$((ran + 1))
               args=("$TARGET" --out "$OUT/ux")
               [ "$DYNAMIC" = "true" ] && args+=(--dynamic)
               [ -n "$BRAND" ] && args+=(--brand "$BRAND")
               [ -n "$ROOT" ] && args+=(--root "$ROOT")
-              node "$cli" ux "${args[@]}" || status=$(( $? > status ? $? : status )) ;;
+              ux_code=0
+              node "$cli" ux "${args[@]}" || ux_code=$?
+              status=$(( ux_code > status ? ux_code : status )) ;;
             "") ;;
-            *) echo "Unknown audit: $audit (expected a11y or ux)"; exit 2 ;;
+            *) echo "Unknown audit: $audit (expected a11y or ux)"; finish 2 ;;
           esac
         done
         if [ "$ran" -eq 0 ]; then
           echo "No audits selected (audits input: '$AUDITS'); expected a11y, ux or both"
-          exit 2
+          finish 2
         fi
-        for f in "$OUT"/*/*-report.md; do
-          [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"
-        done
-        exit "$status"
+        # Only the audits decide the exit code, not this report on them.
+        A11Y_CODE="$a11y_code" UX_CODE="$ux_code" node "$GITHUB_ACTION_PATH/plugins/atelier/scripts/action-report.mjs" ||
+          echo "::warning::atelier could not write the count outputs and the job summary; see the step log. The result of the audits stands."
+        finish "$status"

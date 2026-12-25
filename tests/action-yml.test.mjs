@@ -2,9 +2,10 @@
  * Guards on the composite action's shell and its pins: the Chromium install
  * must not resolve tools from the caller's workspace, setup-node must be
  * pinned by commit SHA, and an audits input that selects nothing must fail.
+ * The Run audits step runs here with a stub CLI and the real report script.
  */
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,12 @@ function runBlock(stepName) {
     out.push(lines[i].slice(8));
   }
   return out.join('\n');
+}
+
+/** The entries under `inputs:` or `outputs:`, name to its lines. */
+function declared(key) {
+  const block = action.split(`\n${key}:\n`)[1].split(/^(?=\S)/m)[0];
+  return new Map(block.split(/^ {2}(?=\S)/m).slice(1).map((entry) => [entry.slice(0, entry.indexOf(':')), entry]));
 }
 
 describe('action.yml Install atelier step', () => {
@@ -47,6 +54,24 @@ describe('action.yml pins', () => {
   });
 });
 
+describe('action.yml inputs and outputs', () => {
+  it.each(['docs/getting-started.md', 'docs/api.md'])('all have a row in %s', (doc) => {
+    const text = readFileSync(join(ROOT, doc), 'utf8').replace(/\r\n/g, '\n');
+    // The Action's section only: other tables have rows named root and out too.
+    const section = text.split(/^## /m).find((s) => /^(?:Use the )?GitHub Action\n/.test(s)) ?? '';
+    const names = [...declared('inputs').keys(), ...declared('outputs').keys()];
+    expect(names).toEqual(expect.arrayContaining(['target', 'out', 'report-dir', 'exit-code']));
+    expect(names.filter((n) => !section.includes(`\n| \`${n}\` |`))).toEqual([]);
+  });
+
+  it('every output but report-dir comes from the Run audits step, under the same name', () => {
+    expect(action).toContain('- name: Run audits\n      id: audits\n');
+    for (const [name, entry] of declared('outputs')) {
+      if (name !== 'report-dir') expect(entry).toContain(`value: \${{ steps.audits.outputs.${name} }}\n`);
+    }
+  });
+});
+
 // Prove the resolved bash inherits the environment and can run node. The WSL
 // launcher on Windows answers --version but sees neither env nor Windows paths.
 const probe = spawnSync(
@@ -56,40 +81,78 @@ const probe = spawnSync(
 );
 const hasBash = probe.status === 0;
 
+// Stub CLI: say which audit it was asked for and exit with the code in
+// STUB_A11Y or STUB_UX (default 0). Below 2 it writes both report files first,
+// like the real one.
+const STUB_CLI = `import { mkdirSync, writeFileSync } from 'node:fs';
+const [audit, , , out] = process.argv.slice(2);
+const code = Number(process.env[audit === 'a11y' ? 'STUB_A11Y' : 'STUB_UX'] ?? 0);
+const raw = {
+  a11y: { violations: code ? [{ id: 'image-alt', impact: 'critical', nodes: [{ target: ['img'] }] }] : [] },
+  ux: { summary: { rules: { critical: 0, serious: code, moderate: 1, minor: 0 } }, violations: [] },
+};
+console.log('ran ' + process.argv.slice(2).join(' '));
+if (code < 2) {
+  mkdirSync(out, { recursive: true });
+  writeFileSync(out + '/' + audit + '-raw.json', JSON.stringify(raw[audit]));
+  writeFileSync(out + '/' + audit + '-report.md', '# ' + audit + ' report\\n');
+}
+process.exitCode = code;
+`;
+
 describe.skipIf(!hasBash)('action.yml Run audits step', () => {
   const script = runBlock('Run audits');
   const tmp = mkdtempSync(join(tmpdir(), 'action-yml-'));
-  const actionPath = join(tmp, 'action');
-  mkdirSync(join(actionPath, 'plugins', 'atelier', 'bin'), { recursive: true });
-  // Stub CLI: report which audit it was asked for and succeed.
-  writeFileSync(
-    join(actionPath, 'plugins', 'atelier', 'bin', 'atelier'),
-    "console.log('ran ' + process.argv.slice(2).join(' '));\nprocess.exit(0);\n",
-  );
-  writeFileSync(join(tmp, 'summary.md'), '');
   afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+  const posix = (p) => p.split(sep).join('/');
 
-  const run = (audits, root = '') =>
-    spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script], {
-      cwd: tmp,
+  /** An action folder with the stub CLI and these parts of the real plugin. */
+  const checkout = (name, parts) => {
+    const plugin = join(tmp, name, 'plugins', 'atelier');
+    for (const part of ['package.json', ...parts]) {
+      cpSync(join(ROOT, 'plugins', 'atelier', part), join(plugin, part), { recursive: true });
+    }
+    mkdirSync(join(plugin, 'bin'));
+    writeFileSync(join(plugin, 'bin', 'atelier'), STUB_CLI);
+    return posix(join(tmp, name));
+  };
+  const actionPath = checkout('action', ['scripts', 'lib', 'skills']);
+
+  let seq = 0;
+  /** Run the step in a new workspace. `env` adds to its environment. */
+  const run = (audits, env = {}) => {
+    const cwd = join(tmp, `run-${seq++}`);
+    const output = join(cwd, 'output');
+    const summary = join(cwd, 'summary');
+    mkdirSync(cwd);
+    writeFileSync(output, '');
+    writeFileSync(summary, '');
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script], {
+      cwd,
       encoding: 'utf8',
       env: {
         ...process.env,
-        GITHUB_ACTION_PATH: actionPath.split(sep).join('/'),
-        GITHUB_STEP_SUMMARY: join(tmp, 'summary.md').split(sep).join('/'),
+        GITHUB_ACTION_PATH: actionPath,
+        GITHUB_OUTPUT: posix(output),
+        GITHUB_STEP_SUMMARY: posix(summary),
         TARGET: 'page.html',
         AUDITS: audits,
         DYNAMIC: 'false',
         BRAND: '',
-        ROOT: root,
+        ROOT: '',
         OUT: 'out',
+        ...env,
       },
     });
+    const lines = readFileSync(output, 'utf8').split('\n').filter(Boolean);
+    return { ...r, outputs: Object.fromEntries(lines.map((l) => l.split('='))), summary: readFileSync(summary, 'utf8') };
+  };
 
   it('exits 2 when the audits input is empty', () => {
     const r = run('');
     expect(r.status).toBe(2);
     expect(r.stdout).toContain('No audits selected');
+    expect(r.outputs).toEqual({ 'exit-code': '2' });
   });
 
   it('exits 2 when the audits input holds only separators', () => {
@@ -104,11 +167,45 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
     const r = run('bogus');
     expect(r.status).toBe(2);
     expect(r.stdout).toContain('Unknown audit: bogus');
+    expect(r.outputs).toEqual({ 'exit-code': '2' });
   });
 
   it('exits 0 when a named audit runs and passes', () => {
-    expect(run('a11y').status).toBe(0);
+    const one = run('a11y');
+    expect(one.status, one.stderr).toBe(0);
+    expect(one.outputs).toEqual({
+      'exit-code': '0', 'a11y-critical': '0', 'a11y-serious': '0', 'ux-critical': '', 'ux-serious': '', 'violations-total': '0',
+    });
     expect(run('a11y, ux').status).toBe(0);
+  });
+
+  it('exits with the highest audit code and reports the codes and counts', () => {
+    const found = run('ux,a11y', { STUB_A11Y: '1' });
+    expect(found.status, found.stderr).toBe(1);
+    expect(found.outputs).toEqual({
+      'exit-code': '1', 'a11y-critical': '1', 'a11y-serious': '0', 'ux-critical': '0', 'ux-serious': '0', 'violations-total': '2',
+    });
+    expect(found.summary).toMatch(/^\| Audit \|.*\n.*\n\| Accessibility \| 1 .* failed \|\n\| Runtime UX \| 0 .* passed \|\n\n# a11y report\n\n# ux report\n$/);
+
+    const broke = run('a11y,ux', { STUB_A11Y: '2', STUB_UX: '1' });
+    expect(broke.status).toBe(2);
+    expect(broke.outputs).toEqual({
+      'exit-code': '2', 'a11y-critical': '', 'a11y-serious': '', 'ux-critical': '0', 'ux-serious': '1', 'violations-total': '2',
+    });
+    expect(broke.summary).toContain('| Accessibility | | | | | could not run, see the step log |');
+    expect(found.stdout + broke.stdout).not.toContain('::warning::');
+  });
+
+  it('keeps the exit code of the audits when the report script crashes', () => {
+    const crashing = checkout('crashing-action', ['scripts']);
+    writeFileSync(join(crashing, 'plugins', 'atelier', 'scripts', 'action-report.mjs'), "throw new Error('boom');\n");
+    for (const code of [0, 1]) {
+      const r = run('a11y', { STUB_A11Y: String(code), GITHUB_ACTION_PATH: crashing });
+      expect(r.stderr).toContain('boom');
+      expect(r.status).toBe(code);
+      expect(r.outputs).toEqual({ 'exit-code': String(code) });
+      expect(r.stdout).toMatch(/^::warning::.+$/m);
+    }
   });
 
   it('runs every audit when the input is separated by newlines', () => {
@@ -121,7 +218,7 @@ describe.skipIf(!hasBash)('action.yml Run audits step', () => {
   });
 
   it('passes --root to both audits only when ROOT is set', () => {
-    const withRoot = run('a11y,ux', 'dist');
+    const withRoot = run('a11y,ux', { ROOT: 'dist' });
     expect(withRoot.status).toBe(0);
     expect(withRoot.stdout).toContain('ran a11y page.html --out out/a11y --root dist');
     expect(withRoot.stdout).toMatch(/ran ux page\.html --out out\/ux .*--root dist/);

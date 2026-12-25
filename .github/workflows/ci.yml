@@ -141,6 +141,7 @@ jobs:
           chmod +x node_modules/.bin/node
 
       - name: Run the composite action against the bundled example page
+        id: example
         uses: ./
         with:
           target: plugins/atelier/examples/page.html
@@ -151,6 +152,14 @@ jobs:
           test -s action-reports/a11y/a11y-report.md
           test -s action-reports/ux/ux-report.md
           test -s action-reports/ux/ux-raw.json
+
+      - name: Outputs of a clean run
+        env:
+          CODE: ${{ steps.example.outputs.exit-code }}
+          UX_CRITICAL: ${{ steps.example.outputs.ux-critical }}
+        run: |
+          test "$CODE" = 0
+          test "$UX_CRITICAL" = 0
 
       - name: The workspace node_modules/.bin was not used
         run: test ! -e hijacked
@@ -232,6 +241,25 @@ jobs:
           test "$MISSING" = failure
           test "$EMPTY" = failure
           node -e "const r=JSON.parse(require('fs').readFileSync('leg-dynamic/ux/ux-raw.json','utf8'));process.exit(r.mode?.dynamic === true && r.budgets?.inpBudgetMs === 500 ? 0 : 1)"
+
+      # GitHub must hand the outputs to the caller even though the action failed.
+      - name: Outputs of the failing legs
+        if: matrix.caller-node == '24'
+        env:
+          BAD_PAGE: ${{ toJSON(steps.leg-bad-page.outputs) }}
+          BOGUS_CODE: ${{ steps.leg-bogus.outputs.exit-code }}
+          MISSING_CODE: ${{ steps.leg-missing.outputs.exit-code }}
+        run: |
+          test "$BOGUS_CODE" = 2
+          test "$MISSING_CODE" = 2
+          node -e "
+            const outputs = JSON.parse(process.env.BAD_PAGE);
+            const { violations } = JSON.parse(require('fs').readFileSync('leg-bad-page/a11y/a11y-raw.json', 'utf8'));
+            const failed = (impact) => violations.filter((v) => v.impact === impact).length;
+            console.log(outputs, { critical: failed('critical'), serious: failed('serious') });
+            const same = (impact) => failed(impact) > 0 && outputs['a11y-' + impact] === String(failed(impact));
+            process.exit(outputs['exit-code'] === '1' && same('critical') && same('serious') && !outputs['ux-critical'] ? 0 : 1);
+          "
 
       - name: Job's Node after the action
         env:

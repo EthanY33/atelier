@@ -137,7 +137,7 @@ Both audits exit `1` on critical or serious findings, `0` when clean, and `2` wh
     root: dist                          # optional; set when pages load ../ assets
 ```
 
-Both reports are appended to the job summary and written to `atelier-reports/`. The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise. Outside GitHub, the same checks run with `atelier a11y <target>` and `atelier ux <target>`.
+Both reports are written to `atelier-reports/` and shown in the job summary under a table of counts. The counts and the exit code are also [outputs](docs/getting-started.md#use-the-github-action) for later steps. The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise. Outside GitHub, the same checks run with `atelier a11y <target>` and `atelier ux <target>`.
 
 ## Commands and CLI
 

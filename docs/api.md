@@ -2,7 +2,7 @@
 
 This page is the atelier 1.0 stability contract: for each skill, the functions it exports, the options they take and their defaults, what they return and throw, the CLI flags, the files written and the exit codes. Everything listed here follows semver from 1.0.0. Each skill's `SKILL.md` is the version Claude reads; this page is for people and scripts.
 
-[Semver policy](#semver-policy) / [Conventions](#conventions) / [atelier CLI](#the-atelier-cli) / [brand-memory](#brand-memory) / [design-token-sync](#design-token-sync) / [og-card-generator](#og-card-generator) / [responsive-image-pipeline](#responsive-image-pipeline) / [brand-asset-pipeline](#brand-asset-pipeline) / [accessibility-design-audit](#accessibility-design-audit) / [html-to-video](#html-to-video) / [runtime-ux-audit](#runtime-ux-audit) / [Shared library](#shared-library) / [brand.json](#brandjson) / [ux-raw.json](#ux-rawjson) / [Error codes](#error-codes)
+[Semver policy](#semver-policy) / [Conventions](#conventions) / [atelier CLI](#the-atelier-cli) / [brand-memory](#brand-memory) / [design-token-sync](#design-token-sync) / [og-card-generator](#og-card-generator) / [responsive-image-pipeline](#responsive-image-pipeline) / [brand-asset-pipeline](#brand-asset-pipeline) / [accessibility-design-audit](#accessibility-design-audit) / [html-to-video](#html-to-video) / [runtime-ux-audit](#runtime-ux-audit) / [GitHub Action](#github-action) / [Shared library](#shared-library) / [brand.json](#brandjson) / [ux-raw.json](#ux-rawjson) / [Error codes](#error-codes)
 
 ## Semver policy
 
@@ -13,6 +13,7 @@ Covered:
 - Every export listed on this page: its name, parameters, option names and defaults, return shape, and the `code` of each error it throws.
 - Every CLI command, argument and flag listed here, its default, the files it writes and their names, the `--json` output shapes, and the exit codes.
 - The `atelier` subcommands and skill aliases, and the slash command names.
+- The inputs, defaults, outputs, report paths and exit codes of the [GitHub Action](#github-action).
 - `brand.schema.json`. In 1.x it only gains optional fields: no new required field, no removed field, no narrower type, pattern or enum. A brand.json that is valid under 1.0 stays valid in every 1.x release. A brand.json that uses a field added in 1.y needs atelier 1.y or newer, because unknown keys are rejected.
 - `ux-raw.json` with `schemaVersion: "1.0"` ([below](#ux-rawjson)).
 - runtime-ux-audit rule ids and suppression markers. A rule id is never reused for a different check.
@@ -20,10 +21,10 @@ Covered:
 
 Not covered (may change in any release; the CHANGELOG lists each change):
 
-- Human-readable text: `--help` output, progress lines, warning and error message wording, and the layout of `a11y-report.md` and `ux-report.md`. Match errors on `err.code`, not on the message.
+- Human-readable text: `--help` output, progress lines, warning and error message wording, the layout of `a11y-report.md` and `ux-report.md`, and the GitHub Action's job summary. Match errors on `err.code`, not on the message.
 - Which pages pass an audit. Minor releases may add runtime-ux rules, any release may tune a rule's detection or severity to cut false positives, and a dependency upgrade may add axe-core rules. A page that passes on 1.0 can fail on a later 1.x. To keep a CI gate fixed, pin an exact release (`EthanY33/atelier@v1.0.0`) instead of `@v1`.
 - Byte-exact output. Images, cards and videos can differ across releases as sharp, libvips, Chromium and ffmpeg change.
-- Exports and files not on this page: modules under a skill's `lib/`, `rules/`, `dynamic/` or `emitters/` folders, `USAGE` strings, test hooks, `scripts/run-demo.mjs` and the layout of `atelier demo` output.
+- Exports and files not on this page: modules under a skill's `lib/`, `rules/`, `dynamic/` or `emitters/` folders, `USAGE` strings, test hooks, `scripts/action-report.mjs`, `scripts/run-demo.mjs` and the layout of `atelier demo` output.
 - Dependency versions. Pins can move in any release.
 
 Deprecation: a covered API that is going away is marked deprecated on this page and in the CHANGELOG first, keeps working for the rest of that major version, and is removed in the next one.
@@ -445,6 +446,33 @@ Writes `<outDir>/ux-report.md` and `<outDir>/ux-raw.json`. stdout: `Report writt
 Suppression: `data-atelier-ignore="<rule-id>"` on an element or an ancestor, `/* atelier-ignore <rule-id> */` before a CSS rule or declaration, or `// atelier-ignore <rule-id>` on or above a JS line. Without an id the marker suppresses every rule at that spot.
 
 Exit codes: 0 no critical or serious findings; 1 critical or serious findings; 2 usage error or the audit could not run. "Needs review" findings (`incomplete`) never fail the audit.
+
+## GitHub Action
+
+`action.yml` in the root of the repository, used as `EthanY33/atelier@v1`. It installs the plugin and Chromium, runs `atelier a11y` and `atelier ux` on one page, and fails the step when either of them fails. [Getting started](getting-started.md#use-the-github-action) has a workflow to copy.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `target` | required | http(s) URL, `file://` URL or path to an HTML file, relative to the workspace |
+| `audits` | `a11y,ux` | Audits to run, separated by commas or newlines |
+| `dynamic` | `false` | `true` runs `atelier ux` with `--dynamic` |
+| `brand` | none | `--brand` of `atelier ux`, which reads `./.atelier/brand.json` without it |
+| `root` | the HTML file's folder | `--root` of both audits |
+| `out` | `atelier-reports` | Report folder. The audits write into `<out>/a11y/` and `<out>/ux/`. |
+
+| Output | Meaning |
+|---|---|
+| `report-dir` | The `out` input |
+| `exit-code` | The highest exit code of the audits that ran, which is also the step's. 2 when `audits` names an unknown audit or none at all. Empty when the action failed before the audits. |
+| `a11y-critical` | Critical rules that failed in the accessibility audit |
+| `a11y-serious` | Serious rules that failed in the accessibility audit |
+| `ux-critical` | Critical rules that failed in the runtime UX audit |
+| `ux-serious` | Serious rules that failed in the runtime UX audit |
+| `violations-total` | Failed rules of every severity, over the audits that finished, axe rules without an impact included |
+
+Outputs are strings. The counts are those on each CLI's `Violations:` line. An audit that was not selected or exited 2 leaves its counts empty, not `0`, and `violations-total` is empty when no audit finished.
+
+The job summary holds a table of the counts and results, then the reports of this run, at most 900,000 bytes in all. A report that does not fit is cut, and the summary names the full file.
 
 ## Shared library
 
