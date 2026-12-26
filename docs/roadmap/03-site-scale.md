@@ -1,12 +1,24 @@
-Epic label: `epic:site-scale`. Tracking issue: [#55](https://github.com/EthanY33/atelier/issues/55). Milestone(s): v1.3. Estimate: 37 h.
-
 # Whole-site audits and static-pass speed
+
+## Scope of [PR #68](https://github.com/EthanY33/atelier/pull/68)
+
+- [#27](https://github.com/EthanY33/atelier/issues/27) lets the [GitHub Action](../api.md#several-pages) audit a list of pages or a glob. Use one entry per line since commas can be part of a URL. A glob gets per-page folders even when it matches one file. The default cap is 25 pages. The step continues after a failure, adds the counts and returns the highest exit code. Each CLI invocation still audits one page.
+- [#29](https://github.com/EthanY33/atelier/issues/29) fixes the timeout and reports gaps in coverage. By default the [runtime UX audit](../api.md#runtime-ux-audit) allows the greater of 30 seconds or three times the request timeout for all requests together. A warning counts same-origin scripts and stylesheets the audit could not read. That warning leaves the exit code unchanged.
+
+## Deferred
+
+The CLI flags for batch runs, shared browser, cross-page deduplication, concurrent requests and large-page benchmark remain proposals. Sitemap discovery [#28](https://github.com/EthanY33/atelier/issues/28) would add requests beyond the pages users name. If revisited, check the document redirect policy in [collect.mjs](../../plugins/atelier/skills/runtime-ux-audit/lib/collect.mjs).
+
+<details>
+<summary>Original proposal and test plan</summary>
+
+The original tracking issue [#55](https://github.com/EthanY33/atelier/issues/55) is closed. These notes include earlier designs and options that were never implemented. See the [API reference](../api.md) for supported behavior.
 
 ## Goal
 
 Audit every template of a site in one command and one Action step, with one summary, one exit code and one Chromium launch, and make remote static audits fast enough that the 30 second budget is not spent waiting on serial fetches.
 
-## Current state
+## Starting point
 
 - `plugins/atelier/skills/runtime-ux-audit/lib/options.mjs` `parseCliArgs` rejects more than two positionals (`<url|file> [outDir]`). `accessibility-design-audit/index.mjs` `runCli` has the same check.
 - `action.yml` input `target` is a single string. Gating a built `dist/` with many pages needs a matrix job that repeats checkout, Node setup, `npm ci` and the Chromium download per page.
@@ -53,7 +65,7 @@ Audit every template of a site in one command and one Action step, with one summ
 
 Nothing in this epic needs v2.0.
 
-## Task breakdown
+## Original estimates
 
 1. [#27](https://github.com/EthanY33/atelier/issues/27), 16 h. Orchestrator, per-page layout, summary and dedup, shared browser, Action list and glob input.
 2. [#28](https://github.com/EthanY33/atelier/issues/28), 8 h. Parser, same-origin filter, caps.
@@ -75,3 +87,5 @@ Nothing in this epic needs v2.0.
 
 - Should multi-page mode be a separate `atelier site` subcommand instead of flags on `ux` and `a11y`? Proposed: flags, so both audits share one orchestrator and the Action needs no new command.
 - Default concurrency for dynamic runs on 2-core CI runners: 2 is a guess; measure on `ubuntu-latest` before release.
+
+</details>

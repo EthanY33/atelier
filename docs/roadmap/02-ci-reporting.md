@@ -1,12 +1,24 @@
-Epic label: `epic:ci-reporting`. Tracking issue: [#54](https://github.com/EthanY33/atelier/issues/54). Milestone(s): v1.2, v1.3, v1.4. Estimate: 30 h.
-
 # Audit results in CI tools
+
+## Scope of [PR #68](https://github.com/EthanY33/atelier/pull/68)
+
+- [#23](https://github.com/EthanY33/atelier/issues/23) adds [Action outputs](../api.md#github-action) for failed rule counts and `exit-code`. Use the exit code to tell findings (1) from an audit that could not run (2). The summary includes only reports from this run and allows 900,000 bytes in total.
+- [#24](https://github.com/EthanY33/atelier/issues/24) annotates failed rules with the first affected element. The step shows up to 10 errors and 10 warnings across all pages. The `fail-on` level determines which findings are errors. Set `annotations` to `false` to turn them off.
+
+## Deferred
+
+SARIF [#25](https://github.com/EthanY33/atelier/issues/25) needs a useful location for findings on built pages and for axe selectors without line numbers. JUnit [#26](https://github.com/EthanY33/atelier/issues/26) needs a mapping for runtime errors and for rules that pass because all findings were suppressed. If revived, include a GitLab `artifacts:reports:junit` example.
+
+<details>
+<summary>Original proposal and test plan</summary>
+
+The original tracking issue [#54](https://github.com/EthanY33/atelier/issues/54) is closed. These notes include earlier designs and options that were never implemented. See the [API reference](../api.md) for supported behavior.
 
 ## Goal
 
 Put audit findings where reviewers already look: as Action outputs that later steps can branch on, as inline annotations on the pull request, as GitHub code-scanning alerts that can be dismissed and tracked, and as JUnit XML for GitLab, Jenkins and Azure Pipelines.
 
-## Current state
+## Starting point
 
 - `action.yml` exposes one output, `report-dir`, which echoes `inputs.out`. Callers who want counts must parse `a11y-raw.json` and `ux-raw.json` themselves.
 - The last step of `action.yml` appends every `*/*-report.md` to `$GITHUB_STEP_SUMMARY` with a plain `cat`. There is no size guard against GitHub's 1 MiB step-summary limit. (The a11y report caps selectors at 5 per rule, so this is a guard, not a frequent failure.)
@@ -65,7 +77,7 @@ Put audit findings where reviewers already look: as Action outputs that later st
 
 Nothing in this epic needs v2.0.
 
-## Task breakdown
+## Original estimates
 
 1. [#23](https://github.com/EthanY33/atelier/issues/23), 5 h, v1.2. Introduces `lib/findings.mjs` and the outputs script.
 2. [#24](https://github.com/EthanY33/atelier/issues/24), 5 h, v1.2. Reuses the findings helper.
@@ -85,3 +97,5 @@ Nothing in this epic needs v2.0.
 - Should annotations and SARIF both be on by default? Proposed: annotations on, SARIF upload off (it needs an extra permission).
 - Should needs-review entries be emitted as SARIF `note` results behind a flag? Proposed: not in the first version.
 - GitLab users may also want the Code Quality JSON format. Out of scope until someone asks; JUnit covers the common case.
+
+</details>

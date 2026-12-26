@@ -1,12 +1,24 @@
-Epic label: `epic:assets-media`. Tracking issue: [#58](https://github.com/EthanY33/atelier/issues/58). Milestone(s): v1.2, v1.3, v1.4. Estimate: 35 h.
-
 # Asset, card and video outputs
+
+## Scope of [PR #68](https://github.com/EthanY33/atelier/pull/68)
+
+- [#41](https://github.com/EthanY33/atelier/issues/41) puts the fallback image's dimensions in the [picture snippet](../api.md#responsive-image-pipeline). Set `max-width` to `100%` and `height` to `auto` on the image or use `--no-dimensions`. [#42](https://github.com/EthanY33/atelier/issues/42) adds [store art](../api.md#brand-asset-pipeline) for Apple, Google and itch.io.
+- [#45](https://github.com/EthanY33/atelier/issues/45) adds silent animated GIF and WebP files. Use `--fps` and `--out-width` to adjust them. [#46](https://github.com/EthanY33/atelier/issues/46) adds `--scale`, `--color-scheme`, `--crf` for MP4 and WebM, and `--wait-for` for a CSS selector. Page timers can run while [the recorder](../api.md#html-to-video) waits. Bitrate and custom readiness callbacks remain proposals.
+
+## Deferred
+
+A card cache [#43](https://github.com/EthanY33/atelier/issues/43) would need to account for installed fonts and preserve warnings about fonts and shortened text. Custom templates [#44](https://github.com/EthanY33/atelier/issues/44) would need to retain the [default template's](../../plugins/atelier/skills/og-card-generator/template.html) content security policy and the `title`, `subtitle` and `content` IDs used for text fitting.
+
+<details>
+<summary>Original proposal and test plan</summary>
+
+The original tracking issue [#58](https://github.com/EthanY33/atelier/issues/58) is closed. These notes include earlier designs and options that were never implemented. See the [API reference](../api.md) for supported behavior.
 
 ## Goal
 
 Close the gaps where a skill's output falls short of what the brand file already promises or what users then do by hand: store assets for every listed store, picture markup that does not cause layout shift, cards that do not repaint on every run and can vary by page, and videos that can be GIFs, recorded at 2x, in dark mode, after an app is ready.
 
-## Current state
+## Starting point
 
 - `brand-asset-pipeline/index.mjs` `brandTargets()` adds a preset only for `steam`, and `PRESETS` has no `apple`, `google` or `itch` entries, although `brand.schema.json` `deploy.stores` allows `steam`, `itch`, `apple` and `google`. Listing the others produces nothing. `makeOpaqueIcon` and `makeBanner` exist.
 - `responsive-image-pipeline/index.mjs` `buildPictureSnippet` emits `<img src alt loading decoding>` with no `width` or `height`, while `processImage` already records each output's dimensions in `manifest.images`. runtime-ux-audit flags images without dimensions as a layout-shift risk, so atelier's own markup can fail atelier's own audit.
@@ -56,7 +68,7 @@ Per-card key: sha256 of the rendered card HTML (which already contains escaped p
 
 Nothing in this epic needs v2.0.
 
-## Task breakdown
+## Original estimates
 
 1. [#41](https://github.com/EthanY33/atelier/issues/41), 3 h, v1.2. Good first issue.
 2. [#42](https://github.com/EthanY33/atelier/issues/42), 4 h, v1.2. Good first issue.
@@ -77,3 +89,5 @@ Nothing in this epic needs v2.0.
 
 - Store asset sizes change over time; should the presets carry the date they were checked in a comment and the SKILL.md? Proposed: yes.
 - Should custom card templates be allowed to load local font files, or only use the brand fonts already inlined? Proposed: brand fonts only in the first version.
+
+</details>
