@@ -3,6 +3,8 @@ import {
   cssColor,
   cssIdent,
   cssString,
+  durationEntries,
+  easingEntries,
   exportNames,
   fontEntries,
   hexToRgba,
@@ -11,6 +13,7 @@ import {
   jsString,
   parseFontFamilies,
   propKey,
+  radiusEntries,
 } from '../../plugins/atelier/skills/design-token-sync/emitters/shared.mjs';
 
 describe('parseFontFamilies', () => {
@@ -76,6 +79,62 @@ describe('fontEntries', () => {
     const entries = fontEntries({ typography: { heading: 'H', mono: 'M', body: 'B' } });
     expect(entries.map((e) => e.key)).toEqual(['body', 'mono', 'heading']);
     expect(entries[0].css).toBe('"B"');
+  });
+});
+
+describe('durationEntries, easingEntries and radiusEntries', () => {
+  const easings = (easing) => easingEntries({ motion: { easing } });
+
+  it('return every entry in file order', () => {
+    const cfg = {
+      motion: { duration: { slow: '0.4s', fast: '120ms' }, easing: { out: 'ease-out', in: 'ease-in' } },
+      surfaces: { radius: { pill: '50%', card: '0.75rem', sm: '4px', bubble: '1.25em' } },
+    };
+    expect(durationEntries(cfg)).toEqual([['slow', '0.4s'], ['fast', '120ms']]);
+    expect(easingEntries(cfg)).toEqual({ entries: [['out', 'ease-out'], ['in', 'ease-in']], skipped: [] });
+    expect(radiusEntries(cfg)).toEqual([['pill', '50%'], ['card', '0.75rem'], ['sm', '4px'], ['bubble', '1.25em']]);
+  });
+
+  it('are empty for a config without those fields', () => {
+    for (const cfg of [undefined, {}, { motion: {}, surfaces: {} }, { surfaces: { elevation: { card: 2 }, zIndexMax: 10 } }]) {
+      expect(durationEntries(cfg)).toEqual([]);
+      expect(easingEntries(cfg)).toEqual({ entries: [], skipped: [] });
+      expect(radiusEntries(cfg)).toEqual([]);
+    }
+  });
+
+  it('a duration or radius that is not a number with a unit throws a TypeError naming the field', () => {
+    for (const bad of ['fast', '200', '-5ms', '.2s', '200 ms', '200ms;', '200ms\n', '', 200, null, ['200ms']]) {
+      const run = () => durationEntries({ motion: { duration: { ok: '1ms', bad } } });
+      expect(run, JSON.stringify(bad)).toThrow(TypeError);
+      expect(run, JSON.stringify(bad)).toThrow(/^motion\.duration\.bad must be a duration/);
+    }
+    for (const bad of ['small', '4', '-4px', '.5rem', '4 px', '4vw', '4px; }', '4px\n', '', 4, null, ['4px']]) {
+      const run = () => radiusEntries({ surfaces: { radius: { ok: '4px', bad } } });
+      expect(run, JSON.stringify(bad)).toThrow(TypeError);
+      expect(run, JSON.stringify(bad)).toThrow(/^surfaces\.radius\.bad must be a length/);
+    }
+  });
+
+  it('easingEntries keeps the CSS easing keywords and functions, trimmed', () => {
+    const good = [
+      'linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'step-start', 'step-end', 'Ease-Out',
+      'cubic-bezier(0.2, 0, 0, 1)', 'cubic-bezier(.34,1.56,.64,1)', 'cubic-bezier(0.5, -0.5, 1e0, +2)',
+      'steps(3)', 'steps(4, jump-end)', 'linear(0, 0.25 25% 75%, 1)',
+    ];
+    expect(easings(good)).toEqual({ entries: good.map((v, i) => [String(i), v]), skipped: [] });
+    expect(easings({ out: '  ease-out\n' }).entries).toEqual([['out', 'ease-out']]);
+  });
+
+  it('easingEntries skips anything else, in order and unchanged, and never throws', () => {
+    const bad = [
+      'springy', 'ease ease', 'ease; } body { display: none } :root { --x: 1', 'ease/**/', 'ease</style>',
+      'cubic-bezier(0.2, 0, 0, 1', 'cubic-bezier(0.2, 0, 0, 1))', 'cubic-bezier(0, 0, 1, 1); }', 'cubic-bezier()',
+      'cubic-bezier (0, 0, 1, 1)', 'steps(var(--n))', 'linear(url(x))', "linear('0')", 'linear(0,\n1)', 'linear\\28 0, 1)',
+      'var(--x)', 'inherit', '', '   ', 42, null, ['ease'], {},
+    ];
+    expect(easings(bad)).toEqual({ entries: [], skipped: bad.map((v, i) => [String(i), v]) });
+    expect(easings({ bad: 'springy', out: 'ease-out' })).toEqual({ entries: [['out', 'ease-out']], skipped: [['bad', 'springy']] });
   });
 });
 

@@ -2,6 +2,7 @@
  * ux-raw.json: a pure function of the audit result. No durations, hostnames
  * of the machine, absolute local paths or tool versions.
  */
+import { passes } from '../../../lib/gate.mjs';
 import { AREAS } from './options.mjs';
 
 const zero = () => ({ critical: 0, serious: 0, moderate: 0, minor: 0 });
@@ -10,8 +11,10 @@ const instancesOf = (v) => v.nodes.length + (v.nodesTruncated ?? 0);
 /**
  * @param {{ violations: object[] }} run
  * @param {string[]} areas
+ * @param {string} failOn - see lib/gate.mjs
+ * @param {number} [baselined] - findings that a baseline left out of the run
  */
-export function summarize(run, areas) {
+export function summarize(run, areas, failOn, baselined) {
   const rules = zero();
   const instances = zero();
   const byArea = {};
@@ -24,7 +27,8 @@ export function summarize(run, areas) {
       byArea[v.area].instances += instancesOf(v);
     }
   }
-  return { pass: rules.critical + rules.serious === 0, rules, instances, byArea };
+  const pass = passes(run.violations.map((v) => v.severity), failOn);
+  return { pass, failOn, ...(baselined === undefined ? {} : { baselined }), rules, instances, byArea };
 }
 
 function cleanNode(n) {
@@ -51,7 +55,7 @@ function cleanEntry(v) {
 export function buildRaw(result) {
   const b = result.budgets;
   return {
-    schemaVersion: '1.0',
+    schemaVersion: '1.1',
     tool: 'atelier/runtime-ux-audit',
     url: result.url,
     timestamp: result.timestamp,
@@ -69,6 +73,7 @@ export function buildRaw(result) {
       const out = { id: r.id, area: r.area, severity: r.severity, status: r.status };
       if (r.reason) out.reason = r.reason;
       if (r.suppressed) out.suppressed = r.suppressed;
+      if (r.baselined) out.baselined = r.baselined;
       return out;
     }),
     resources: result.resources.map((r) => {

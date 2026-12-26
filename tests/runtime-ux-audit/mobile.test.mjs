@@ -35,12 +35,13 @@ const snippets = (r) => r.nodes.map((n) => n.snippet);
 // ---------------------------------------------------------------------------
 
 describe('mobile registry', () => {
-  it('ships the 17 designed rules, valid and in the mobile area', () => {
+  it('ships 19 rules, valid and in the mobile area', () => {
     expect(Object.keys(R).sort()).toEqual([
       'carousel-no-scroll-snap', 'double-tap-js-override', 'env-safe-area-without-viewport-fit-cover', 'fixed-bottom-no-safe-area',
       'fixed-header-vh-sized', 'hover-only-affordance', 'missing-interactive-widget', 'modal-no-overscroll-behavior',
-      'non-passive-touch-listener', 'push-permission-no-display-mode-guard', 'pwa-no-apple-touch-icon', 'scroll-hijack',
-      'tap-target-under-minimum', 'user-scalable-no', 'uses-vh-without-dvh', 'viewport-meta-missing', 'webkit-overflow-scrolling-touch',
+      'non-passive-touch-listener', 'push-permission-no-display-mode-guard', 'pwa-no-apple-touch-icon', 'reflow-horizontal-scroll-at-320',
+      'scroll-hijack', 'tap-target-under-minimum', 'text-spacing-clips-content', 'user-scalable-no', 'uses-vh-without-dvh',
+      'viewport-meta-missing', 'webkit-overflow-scrolling-touch',
     ]);
     for (const r of rules) {
       expect(r.area).toBe('mobile');
@@ -265,6 +266,126 @@ describe('tap-target-under-minimum', () => {
     expect(r.status).toBe('incomplete');
     expect(r.incomplete[0]).toMatchObject({ selector: 'document', location: '(runtime)' });
     expect(await run('tap-target-under-minimum', site, { dynamic: { ...facts(), sweep: null } })).toMatchObject({ status: 'notApplicable' });
+  });
+
+  it('is suppressed by data-atelier-ignore on the target or around it', async () => {
+    const dynamic = facts();
+    const target = (selector) => dynamic.sweep.interactive.find((item) => item.selector === selector);
+    target('#menu-toggle').ignore = ['tap-target-under-minimum'];
+    target('#search').ignore = ['scroll-hijack'];
+    const r = await run('tap-target-under-minimum', site, { dynamic });
+    expect(r.nodes.map((n) => n.selector)).toEqual(['#search', '#prev']);
+    expect(r.suppressed).toBe(1);
+  });
+});
+
+describe('reflow-horizontal-scroll-at-320', () => {
+  const ID = 'reflow-horizontal-scroll-at-320';
+  const site = page(VP, '<div id="box">x</div>');
+  const box = (extra = {}) => ({ selector: '#box', tag: 'div', widthPx: 600, pastPx: 288, text: false, exempt: false, ...extra });
+  const measured = (extra = {}) => ({ viewport: { width: 320, height: 256 }, clientWidth: 320, scrollWidth: 608, vertical: false, clipped: false, offenders: [box()], ...extra });
+  const check = (reflow, files = site) => run(ID, files, { dynamic: { errors: [], reflow } });
+
+  it('flags every element that makes the page scroll sideways at 320 px, in the order of the probe', async () => {
+    const r = await check(measured({ offenders: [box(), box({ selector: '#title', tag: 'h1', widthPx: 400, pastPx: 90, text: true })] }));
+    expect(r.nodes).toEqual([
+      {
+        selector: '#box', snippet: 'div 600 px wide', location: '(runtime)', data: { pastPx: 288, scrollWidth: 608, widthPx: 600 },
+        message: 'It ends 288 px past the 320 px viewport, so the page scrolls sideways; let it shrink or wrap.',
+      },
+      {
+        selector: '#title', snippet: 'h1 text 400 px wide', location: '(runtime)', data: { pastPx: 90, scrollWidth: 608, widthPx: 400 },
+        message: 'Its text ends 90 px past the 320 px viewport, so the page scrolls sideways; let it wrap (overflow-wrap: anywhere) or scroll in its own box.',
+      },
+    ]);
+    expect(r.violation).toMatchObject({ severity: 'serious', confidence: 'high', methods: ['dom'], helpUrl: 'https://www.w3.org/TR/WCAG22/#reflow' });
+    expect(r.incomplete).toEqual([]);
+  });
+
+  it('passes a page that fits, sub-pixel rounding included', async () => {
+    for (const scrollWidth of [320, 321]) expect((await check(measured({ scrollWidth, offenders: [] }))).status).toBe('passed');
+  });
+
+  it('asks for review of two-dimensional content, a page that hides its overflow and an overflow nothing visible explains', async () => {
+    const mixed = await check(measured({ offenders: [box(), box({ selector: 'table', tag: 'table', exempt: true })] }));
+    expect(mixed.nodes.map((n) => n.selector)).toEqual(['#box']);
+    expect(mixed.incomplete).toHaveLength(1);
+    expect(mixed.incomplete[0]).toMatchObject({ selector: 'table', snippet: 'table 600 px wide' });
+    expect(mixed.incomplete[0].message).toBe('It ends 288 px past the 320 px viewport, which WCAG allows only for content that needs two dimensions (a data table, a map, a video); check that it does, and let it scroll in its own box.');
+
+    const hidden = await check(measured({ clipped: true }));
+    expect(hidden).toMatchObject({ status: 'incomplete', nodes: [] });
+    expect(hidden.incomplete[0]).toMatchObject({ selector: '#box', message: 'It ends 288 px past the 320 px viewport, where the page hides its overflow; check that nothing needed is cut off.' });
+
+    const unexplained = await check(measured({ offenders: [] }));
+    expect(unexplained).toMatchObject({ status: 'incomplete', nodes: [] });
+    expect(unexplained.incomplete).toEqual([{
+      selector: 'document', snippet: '608 px of content in a 320 px viewport', location: '(runtime)', data: { scrollWidth: 608 },
+      message: 'The page scrolls sideways, but no visible element explains it; look for an invisible one or for generated content (::before, ::after).',
+    }]);
+    // Hidden overflow does not scroll, and here nothing in it is to be seen.
+    expect(await check(measured({ clipped: true, offenders: [] }))).toMatchObject({ status: 'passed', incomplete: [] });
+  });
+
+  it('measures against the width the page is laid out at when the viewport meta is fine and that is more than 320 px', async () => {
+    for (const content of ['width=device-width, initial-scale=0.9', 'initial-scale=0.9']) {
+      const scaled = page(`<meta name="viewport" content="${content}">`);
+      const r = await check(measured({ clientWidth: 355, scrollWidth: 600, offenders: [box({ pastPx: 245 })] }), scaled);
+      expect(r.nodes.map((n) => n.message), content).toEqual(['It ends 245 px past the 355 px viewport, so the page scrolls sideways; let it shrink or wrap.']);
+      expect((await check(measured({ clientWidth: 355, scrollWidth: 356, offenders: [] }), scaled)).status, content).toBe('passed');
+    }
+  });
+
+  it('does not apply without the probe, without a device-width viewport or to vertical text', async () => {
+    expect(await run(ID, site)).toMatchObject({ status: 'skipped', reason: 'dynamic-only' });
+    for (const reflow of [null, undefined]) expect(await check(reflow)).toMatchObject({ status: 'notApplicable', reason: 'no reflow measurement (probe did not run)' });
+    for (const head of ['', '<meta name="viewport" content="width=980">']) {
+      expect(await check(measured({ clientWidth: 980, scrollWidth: 1200 }), page(head)), head).toMatchObject({
+        status: 'notApplicable', reason: 'the page has no device-width viewport: it is laid out 980 px wide in a 320 px one',
+      });
+    }
+    expect(await check(measured({ vertical: true }))).toMatchObject({ status: 'notApplicable', reason: 'the page is written in vertical lines, which run sideways by design' });
+  });
+
+  it('is suppressed by data-atelier-ignore on the element or around it', async () => {
+    const marked = (...ignore) => check(measured({ offenders: [box({ ignore })] }));
+    expect(await marked('text-spacing-clips-content', ID)).toMatchObject({ status: 'passed', suppressed: 1 });
+    expect(await marked('text-spacing-clips-content')).toMatchObject({ status: 'failed', suppressed: 0 });
+  });
+});
+
+describe('text-spacing-clips-content', () => {
+  const ID = 'text-spacing-clips-content';
+  const site = page(VP, '<p id="total">Total due</p>');
+  const cut = (extra = {}) => ({ selector: '#total', tag: 'p', text: 'Total due', cutPx: 25, shortened: false, cutBefore: false, ...extra });
+  const check = (textSpacing) => run(ID, site, { dynamic: { errors: [], textSpacing } });
+
+  it('flags a box that cuts text off under the WCAG text spacing', async () => {
+    const r = await check({ clipped: [cut()] });
+    expect(r.nodes).toEqual([{
+      selector: '#total', snippet: 'p "Total due"', location: '(runtime)', data: { cutPx: 25 },
+      message: 'With the WCAG text spacing its text ends 25 px outside the box and is cut off; let the box grow (min-height, not height) or the text wrap.',
+    }]);
+    expect(r.violation).toMatchObject({ severity: 'moderate', confidence: 'medium', methods: ['dom'], helpUrl: 'https://www.w3.org/TR/WCAG22/#text-spacing' });
+  });
+
+  it('asks for review of shortened text and of a box that cuts other text off anyway', async () => {
+    const r = await check({ clipped: [cut({ selector: '#name', shortened: true }), cut({ selector: '#slides', tag: 'div', cutBefore: true })] });
+    expect(r).toMatchObject({ status: 'incomplete', nodes: [] });
+    expect(r.incomplete.map((n) => [n.selector, n.message])).toEqual([
+      ['#name', 'With the WCAG text spacing its text ends 25 px outside the box and is shortened; check that the full text can be read somewhere.'],
+      ['#slides', 'With the WCAG text spacing this text ends 25 px outside the box, which cuts other text off anyway (a slider, a collapsed preview); check that it can be reached.'],
+    ]);
+  });
+
+  it('passes when nothing is cut off and does not apply without the probe', async () => {
+    expect((await check({ clipped: [] })).status).toBe('passed');
+    expect(await run(ID, site)).toMatchObject({ status: 'skipped', reason: 'dynamic-only' });
+    for (const none of [null, undefined]) expect(await check(none)).toMatchObject({ status: 'notApplicable', reason: 'no text spacing measurement (probe did not run)' });
+  });
+
+  it('is suppressed by data-atelier-ignore on the box or around it', async () => {
+    expect(await check({ clipped: [cut({ ignore: [''] })] })).toMatchObject({ status: 'passed', suppressed: 1 });
   });
 });
 
@@ -784,8 +905,10 @@ describe('mobile golden', () => {
       'non-passive-touch-listener': 'failed',
       'push-permission-no-display-mode-guard': 'failed',
       'pwa-no-apple-touch-icon': 'failed',
+      'reflow-horizontal-scroll-at-320': 'skipped',
       'scroll-hijack': 'failed',
       'tap-target-under-minimum': 'skipped',
+      'text-spacing-clips-content': 'skipped',
       'uses-vh-without-dvh': 'failed',
       'user-scalable-no': 'failed',
       'viewport-meta-missing': 'passed',
@@ -804,5 +927,12 @@ describe('mobile golden', () => {
     const tap = res.raw.violations.find((v) => v.ruleId === `${PREFIX}tap-target-under-minimum`);
     expect(tap.nodes.map((n) => n.selector)).toEqual(['#menu-toggle', '#search', '#prev']);
     expect(res.raw.metrics.highlights.mobile['tap targets under 24px']).toBe(3);
+  });
+
+  it('matches the dynamic goldens with synthetic layout facts', async () => {
+    const res = await runFixture('mobile', { dynamic: true, dynamicImpl: async () => readFixtureJson('mobile/facts/layout.json') });
+    expectGolden('mobile.dynamic.report.md', res.markdown);
+    expectGolden('mobile.dynamic.raw.json', rawJson(res.raw));
+    expectAsciiNoDash(res.markdown, 'mobile dynamic report');
   });
 });

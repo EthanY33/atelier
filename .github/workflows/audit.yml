@@ -1,7 +1,9 @@
 name: Dependency audit
 
-# Weekly check of the plugin's shipped dependencies. Reports only; upgrades
-# are made by hand so every commit in this repo has a human author.
+# Weekly check of both package trees: plugins/atelier, which ships, and the root
+# one, which runs the tests. Advisories fail the run; outdated pins are only
+# listed. Upgrades are made by hand so every commit in this repo has a human
+# author.
 on:
   schedule:
     - cron: '17 6 * * 1'
@@ -12,18 +14,28 @@ permissions:
 
 jobs:
   audit:
-    name: npm audit (plugin runtime deps)
+    name: npm audit (plugin runtime and root dev deps)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
       - name: Audit plugins/atelier
         run: npm audit --prefix plugins/atelier --omit=dev --audit-level=moderate
 
+      - name: Audit the root dev dependencies
+        if: ${{ !cancelled() }}
+        run: npm audit --audit-level=high
+
+      # npm outdated compares installed files. Without an install it lists every
+      # plugin pin as MISSING and leaves out the root dev dependencies.
       - name: Report outdated pins
-        if: always()
-        run: npm outdated --prefix plugins/atelier || true
+        if: ${{ !cancelled() }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund --prefix plugins/atelier
+          npm outdated || true
+          npm outdated --prefix plugins/atelier || true

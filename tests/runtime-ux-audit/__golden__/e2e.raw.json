@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "tool": "atelier/runtime-ux-audit",
   "url": "index.html",
   "timestamp": "2026-01-01T00:00:00.000Z",
@@ -25,6 +25,7 @@
   },
   "summary": {
     "pass": false,
+    "failOn": "serious",
     "rules": {
       "critical": 1,
       "serious": 3,
@@ -403,6 +404,13 @@
       "reason": "dynamic-only"
     },
     {
+      "id": "atelier/runtime-ux/focus-obscured-by-fixed-element",
+      "area": "panels",
+      "severity": "serious",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
       "id": "atelier/runtime-ux/focus-trap-library-near-dialog",
       "area": "panels",
       "severity": "minor",
@@ -498,6 +506,13 @@
       "status": "passed"
     },
     {
+      "id": "atelier/runtime-ux/motion-persists-under-reduced-motion",
+      "area": "transitions",
+      "severity": "moderate",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
       "id": "atelier/runtime-ux/mouse-and-touch-pair",
       "area": "inp",
       "severity": "minor",
@@ -528,6 +543,13 @@
       "status": "failed"
     },
     {
+      "id": "atelier/runtime-ux/no-visible-focus-indicator",
+      "area": "panels",
+      "severity": "moderate",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
       "id": "atelier/runtime-ux/non-passive-scroll-listener",
       "area": "inp",
       "severity": "moderate",
@@ -550,6 +572,13 @@
       "area": "mobile",
       "severity": "minor",
       "status": "passed"
+    },
+    {
+      "id": "atelier/runtime-ux/reflow-horizontal-scroll-at-320",
+      "area": "mobile",
+      "severity": "serious",
+      "status": "skipped",
+      "reason": "dynamic-only"
     },
     {
       "id": "atelier/runtime-ux/requestidlecallback-no-timeout",
@@ -599,6 +628,13 @@
       "id": "atelier/runtime-ux/tap-target-under-minimum",
       "area": "mobile",
       "severity": "serious",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
+      "id": "atelier/runtime-ux/text-spacing-clips-content",
+      "area": "mobile",
+      "severity": "moderate",
       "status": "skipped",
       "reason": "dynamic-only"
     },

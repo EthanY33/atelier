@@ -13,6 +13,7 @@ import { PreflightError, formatError } from '../../plugins/atelier/lib/preflight
 const ENTRY = join(SKILL_DIR, 'index.mjs');
 const BIN = join(REPO_ROOT, 'plugins', 'atelier', 'bin', 'atelier');
 const CLEAN = join(FIXTURES_DIR, 'core', 'clean', 'index.html');
+const SITE = join(FIXTURES_DIR, 'e2e', 'index.html');
 
 function run(args, { cwd = REPO_ROOT, env = {} } = {}) {
   const r = spawnSync(process.execPath, args, { cwd, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 90_000 });
@@ -123,6 +124,12 @@ describe('CLI', () => {
       const md = readFileSync(join(dir, 'out', 'ux-report.md'), 'utf8');
       expect(md).toContain('Mode: static + dynamic');
       expect(md).toContain('Dynamic findings reflect Chromium-only APIs.');
+      const { rules } = JSON.parse(readFileSync(join(dir, 'out', 'ux-raw.json'), 'utf8'));
+      const measured = rules.filter((rule) => /reflow-horizontal-scroll-at-320|text-spacing-clips-content|motion-persists-under-reduced-motion/.test(rule.id));
+      expect(measured.map((rule) => rule.status)).toEqual(['passed', 'passed', 'passed']);
+      // The page has nothing that takes focus.
+      const keyboard = rules.filter((rule) => /focus-obscured-by-fixed-element|no-visible-focus-indicator/.test(rule.id));
+      expect(keyboard.map((rule) => rule.status)).toEqual(['notApplicable', 'notApplicable']);
     } finally {
       cleanup();
     }
@@ -215,6 +222,78 @@ describe('main() in process', () => {
       cleanup();
     }
   });
+
+  it('prints one warning on stderr when a file of the page could not be read, and changes nothing else', async () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      writeFileSync(join(dir, 'index.html'), readFileSync(CLEAN, 'utf8').replace('</main>', '</main>\n<script src="app.js"></script>'));
+      const args = [join(dir, 'index.html'), join(dir, 'o'), '--no-brand', '--timestamp', '2026-01-01T00:00:00Z'];
+      const report = join(dir, 'o', 'ux-report.md');
+      const stdout = `Report written to: ${report}\nViolations: critical 0, serious 0, moderate 0, minor 0\n`;
+      expect(await capture(args)).toEqual({
+        code: 0,
+        stdout,
+        stderr: `atelier: warning: 1 same-origin script could not be loaded. Problems in such files are not reported. See Coverage in ${report}.\n`,
+      });
+      expect(readFileSync(report, 'utf8')).toContain('\nPass: yes\nNot read: 1 same-origin script could not be loaded.');
+      writeFileSync(join(dir, 'app.js'), 'go();\n');
+      expect(await capture(args)).toEqual({ code: 0, stdout, stderr: '' });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('--fail-on moves the exit code, summary.pass and the Pass: line together', async () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const moderate = join(dir, 'moderate.html');
+      writeFileSync(moderate, readFileSync(CLEAN, 'utf8').replace('</title>', '</title>\n<style>main { position: relative; z-index: 9999 }</style>'));
+      const audit = async (page, ...flags) => {
+        const { code, stdout, stderr } = await capture([page, join(dir, 'o'), '--no-brand', ...flags]);
+        expect(stderr).toBe('');
+        // The counts stay complete whatever the level.
+        expect(stdout).toContain(page === SITE ? 'critical 1, serious 3, moderate 3, minor 0\n' : 'critical 0, serious 0, moderate 1, minor 0\n');
+        const { pass, failOn } = JSON.parse(readFileSync(join(dir, 'o', 'ux-raw.json'), 'utf8')).summary;
+        return { code, pass, failOn, line: readFileSync(join(dir, 'o', 'ux-report.md'), 'utf8').match(/^Pass: .*$/m)[0] };
+      };
+      for (const flags of [[], ['--fail-on', 'serious']]) {
+        expect(await audit(moderate, ...flags)).toEqual({ code: 0, pass: true, failOn: 'serious', line: 'Pass: yes' });
+        expect(await audit(SITE, ...flags)).toEqual({ code: 1, pass: false, failOn: 'serious', line: 'Pass: no (1 critical, 3 serious)' });
+      }
+      expect(await audit(moderate, '--fail-on', 'moderate')).toEqual({
+        code: 1, pass: false, failOn: 'moderate', line: 'Pass: no (0 critical, 0 serious, 1 moderate; fails on: moderate or worse)',
+      });
+      expect(await audit(moderate, '--fail-on', 'critical')).toEqual({ code: 0, pass: true, failOn: 'critical', line: 'Pass: yes (fails on: critical)' });
+      expect(await audit(SITE, '--fail-on', 'critical')).toEqual({ code: 1, pass: false, failOn: 'critical', line: 'Pass: no (1 critical; fails on: critical)' });
+      expect(await audit(SITE, '--fail-on', 'none')).toEqual({ code: 0, pass: true, failOn: 'none', line: 'Pass: yes (fails on: none)' });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('--fail-on none still exits 2 when the page cannot be audited, and an unknown level is a usage error', async () => {
+    const missing = await capture(['missing-file.html', '--fail-on', 'none']);
+    expect(missing).toMatchObject({ code: 2, stdout: '' });
+    expect(missing.stderr).toContain('Input not found');
+    for (const level of ['high', 'Serious', '']) {
+      const bad = await capture([SITE, '--fail-on', level]);
+      expect(bad, level).toMatchObject({ code: 2, stdout: '' });
+      expect(bad.stderr).toContain(`atelier: Unknown fail-on level: ${JSON.stringify(level)}. Use critical, serious, moderate, minor, none.`);
+      expect(bad.stderr).toContain('Usage: atelier ux');
+    }
+  });
+
+  it('--timeout raises the time budget of the whole download too', async () => {
+    const budget = vi.spyOn(AbortSignal, 'timeout');
+    const { dir, cleanup } = tempDir();
+    try {
+      expect((await capture([CLEAN, join(dir, 'o'), '--no-brand', '--timeout', '60000'])).code).toBe(0);
+      expect(budget).toHaveBeenCalledWith(180_000);
+    } finally {
+      budget.mockRestore();
+      cleanup();
+    }
+  });
 });
 
 describe('argument parsing', () => {
@@ -226,6 +305,8 @@ describe('argument parsing', () => {
     });
     expect(parseCliArgs(['x.html']).options).toMatchObject({ outDir: 'ux-report', dynamic: false, areas: undefined, limits: {} });
     expect(parseCliArgs(['x.html', '--brand', 'b.json']).options.brand).toBe('b.json');
+    expect(parseCliArgs(['x.html', '--fail-on', 'minor']).options.failOn).toBe('minor');
+    expect(parseCliArgs(['x.html', '--baseline', 'b.json', '--update-baseline']).options).toMatchObject({ baseline: 'b.json', updateBaseline: true });
     expect(parseCliArgs(['-h'])).toEqual({ help: true });
   });
 });

@@ -35,7 +35,7 @@ describe('test helpers', () => {
 
   it('reads JSON fixtures and ships a DynamicFacts sample with every contract key', () => {
     const facts = readFixtureJson('core/facts/sample.json');
-    expect(Object.keys(facts).sort()).toEqual(['bfcache', 'dialogs', 'engine', 'errors', 'interactions', 'navigation', 'profile', 'rendered', 'sweep']);
+    expect(Object.keys(facts).sort()).toEqual(['bfcache', 'dialogs', 'engine', 'errors', 'interactions', 'keyboard', 'motion', 'navigation', 'profile', 'reflow', 'rendered', 'sweep', 'textSpacing']);
     expect(Object.keys(facts.sweep).sort()).toEqual(['interactive', 'interactiveTruncated', 'repeatedGroups', 'viewTransitionNames']);
     expect(Object.keys(facts.interactions).sort()).toEqual(['attempted', 'entries', 'inp', 'interactionCount', 'loaf']);
   });

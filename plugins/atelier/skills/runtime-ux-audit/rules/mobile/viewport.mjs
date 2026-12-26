@@ -2,7 +2,7 @@
  * Mobile rules about the viewport meta, safe areas and the on-screen keyboard.
  */
 import {
-  fixedBottomCandidates, hasRuleEvidence, viewportOf, viewportRef,
+  fixedBottomCandidates, followsDevice, hasRuleEvidence, viewportOf, viewportRef,
 } from './shared.mjs';
 
 const ENV_INSET_RE = /env\(\s*safe-area-inset-/i;
@@ -31,10 +31,8 @@ export const viewportMetaMissing = {
     if (!vp.el) {
       return [{ node: viewportRef(ctx, vp), message: 'Add <meta name="viewport" content="width=device-width, initial-scale=1">.' }];
     }
+    if (followsDevice(vp)) return [];
     const width = vp.props.width;
-    if (width === 'device-width') return [];
-    // Without a width key, initial-scale makes the layout width follow the device (Chromium and WebKit; Lighthouse accepts it).
-    if (width === undefined && vp.props['initial-scale'] !== undefined) return [];
     const why = width === undefined ? 'has no width key' : `sets width=${width}`;
     return [{ node: viewportRef(ctx, vp), message: `The viewport meta ${why}; use width=device-width.`, data: { width: width ?? null } }];
   },

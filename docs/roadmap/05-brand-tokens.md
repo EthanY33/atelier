@@ -1,12 +1,25 @@
-Epic label: `epic:brand-tokens`. Tracking issue: [#57](https://github.com/EthanY33/atelier/issues/57). Milestone(s): v1.2, v1.3, v1.4. Estimate: 28 h.
-
 # Brand tokens and themes
+
+## Scope of [PR #68](https://github.com/EthanY33/atelier/pull/68)
+
+- [#36](https://github.com/EthanY33/atelier/issues/36) adds corner radii, durations and easings to CSS, Tailwind and JavaScript with TypeScript declarations. The Figma export gains radii only. Unsupported easing expressions produce a warning and are omitted.
+- [#37](https://github.com/EthanY33/atelier/issues/37) adds `atelier tokens --check` and `checkTokens()`. The command writes nothing and exits 1 for stale or missing files. CRLF and LF compare equal.
+- [#40](https://github.com/EthanY33/atelier/issues/40) adds the opt-in [Tailwind 4 target](../api.md#design-token-sync). It writes `tailwind-theme.css`. The four default targets still produce five files. SCSS remains deferred.
+
+## Deferred
+
+A dark theme [#38](https://github.com/EthanY33/atelier/issues/38) needs a way to identify the base palette since the starter and example brands already use dark backgrounds. Changing `darkMode` alone cannot switch the fixed hex values in `tailwind.config.js`. For DTCG [#39](https://github.com/EthanY33/atelier/issues/39), only export radii as dimensions when the conversion is exact. Relative units such as `em` and `%` need context.
+
+<details>
+<summary>Original proposal and test plan</summary>
+
+The original tracking issue [#57](https://github.com/EthanY33/atelier/issues/57) is closed. These notes include earlier designs and options that were never implemented. See the [API reference](../api.md) for supported behavior.
 
 ## Goal
 
 Make design-token-sync emit everything brand.json already describes, in the formats current projects consume (CSS, Tailwind 3 and 4, SCSS, W3C DTCG for Style Dictionary), support a dark theme without a second hand-maintained palette, and let CI catch committed tokens that went stale.
 
-## Current state
+## Starting point
 
 - `plugins/atelier/schemas/brand.schema.json` defines `motion.duration`, `motion.easing`, `surfaces.radius`, `surfaces.elevation` and `surfaces.zIndexMax`. runtime-ux-audit reads motion and `zIndexMax`; no emitter outputs any of them.
 - `design-token-sync/emitters/css.mjs` loops only `paletteEntries` and `fontEntries` from `emitters/shared.mjs` into one `:root` block (`--color-*`, `--font-*`).
@@ -60,7 +73,7 @@ Make design-token-sync emit everything brand.json already describes, in the form
 
 Nothing in this epic needs v2.0.
 
-## Task breakdown
+## Original estimates
 
 1. [#36](https://github.com/EthanY33/atelier/issues/36), 5 h, v1.2.
 2. [#37](https://github.com/EthanY33/atelier/issues/37), 3 h, v1.2. Good first issue.
@@ -82,3 +95,5 @@ Nothing in this epic needs v2.0.
 
 - Should `--check` also run inside the Action as an optional `tokens-check` input? Proposed: not yet; one line of YAML in the docs covers it.
 - Should the dark theme also cover `logos` (a light mark on dark)? Proposed: no, palette only in the first version.
+
+</details>

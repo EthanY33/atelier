@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "tool": "atelier/runtime-ux-audit",
   "url": "index.html",
   "timestamp": "2026-01-01T00:00:00.000Z",
@@ -27,25 +27,26 @@
   },
   "summary": {
     "pass": false,
+    "failOn": "serious",
     "rules": {
       "critical": 1,
       "serious": 5,
-      "moderate": 4,
+      "moderate": 5,
       "minor": 0
     },
     "instances": {
       "critical": 2,
       "serious": 6,
-      "moderate": 6,
+      "moderate": 10,
       "minor": 0
     },
     "byArea": {
       "transitions": {
         "critical": 1,
         "serious": 5,
-        "moderate": 4,
+        "moderate": 5,
         "minor": 0,
-        "instances": 14
+        "instances": 18
       }
     }
   },
@@ -265,6 +266,68 @@
       ]
     },
     {
+      "ruleId": "atelier/runtime-ux/motion-persists-under-reduced-motion",
+      "severity": "moderate",
+      "area": "transitions",
+      "confidence": "high",
+      "methods": [
+        "dom"
+      ],
+      "description": "Something on the page still moves with prefers-reduced-motion: reduce, the setting of people who get dizzy or sick from motion on a screen.",
+      "helpUrl": "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/prefers-reduced-motion",
+      "nodes": [
+        {
+          "selector": "body > main > section.hero > h1",
+          "snippet": "animation: float 3000ms infinite",
+          "location": "(runtime)",
+          "message": "It still moves under prefers-reduced-motion: reduce (animation \"float\", 3000 ms, endless); stop it there (animation: none), or fade it instead.",
+          "data": {
+            "durationMs": 3000,
+            "infinite": true,
+            "kind": "animation",
+            "name": "float"
+          }
+        },
+        {
+          "selector": "body > main > aside.promo",
+          "snippet": "::before animation: slide-in 400ms",
+          "location": "(runtime)",
+          "message": "Its ::before still moves under prefers-reduced-motion: reduce (animation \"slide-in\", 400 ms); stop it there (animation: none), or fade it instead.",
+          "data": {
+            "durationMs": 400,
+            "infinite": false,
+            "kind": "animation",
+            "name": "slide-in",
+            "pseudoElement": "::before"
+          }
+        },
+        {
+          "selector": "body > main > ul.products > li.card:nth-of-type(1)",
+          "snippet": "transition: transform 600ms",
+          "location": "(runtime)",
+          "message": "It still moves under prefers-reduced-motion: reduce (transition on transform, 600 ms); stop it there (transition: none), or fade it instead.",
+          "data": {
+            "durationMs": 600,
+            "infinite": false,
+            "kind": "transition",
+            "name": "transform"
+          }
+        },
+        {
+          "selector": "body > main > ul.products > li.card:nth-of-type(2)",
+          "snippet": "element.animate(): margin-top 800ms",
+          "location": "(runtime)",
+          "message": "It still moves under prefers-reduced-motion: reduce (element.animate() on margin-top, 800 ms); check matchMedia('(prefers-reduced-motion: reduce)') before starting it.",
+          "data": {
+            "durationMs": 800,
+            "infinite": false,
+            "kind": "script",
+            "name": "margin-top"
+          }
+        }
+      ]
+    },
+    {
       "ruleId": "atelier/runtime-ux/speculation-rules-immediate-abuse",
       "severity": "moderate",
       "area": "transitions",
@@ -365,6 +428,12 @@
       "severity": "moderate",
       "status": "notApplicable",
       "reason": "requires-http"
+    },
+    {
+      "id": "atelier/runtime-ux/motion-persists-under-reduced-motion",
+      "area": "transitions",
+      "severity": "moderate",
+      "status": "failed"
     },
     {
       "id": "atelier/runtime-ux/no-beforeunload-always-attached",

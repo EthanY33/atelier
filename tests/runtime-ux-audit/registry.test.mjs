@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { RULES } from '../../plugins/atelier/skills/runtime-ux-audit/index.mjs';
 import { HEADLINES, headlineRuleIds } from '../../plugins/atelier/skills/runtime-ux-audit/lib/headline.mjs';
 import { AREAS, toShortRuleId } from '../../plugins/atelier/skills/runtime-ux-audit/lib/options.mjs';
-import { REPO_ROOT, SKILL_DIR } from './helpers.mjs';
+import { REPO_ROOT, SKILL_DIR, contextFor, readFixtureJson, runFixture, runRule } from './helpers.mjs';
 
 const SKILL_MD = readFileSync(join(SKILL_DIR, 'SKILL.md'), 'utf8').replace(/\r\n/g, '\n');
 const SPEC = readFileSync(join(REPO_ROOT, 'docs', 'specs', 'runtime-ux-audit.md'), 'utf8').replace(/\r\n/g, '\n');
@@ -58,9 +58,10 @@ const DESIGN_HEADLINES = {
 
 // Rules the design ships without a headline group (INP est. has its own cell).
 const NO_HEADLINE = [
-  'anchor-name-no-supports', 'carousel-no-scroll-snap', 'fixed-max-height-no-overflow', 'framework-hydration-on-static-page',
-  'hover-only-affordance', 'inp-estimate-over-budget', 'missing-content-visibility', 'modal-no-overscroll-behavior',
-  'stale-inset-area', 'webkit-overflow-scrolling-touch',
+  'anchor-name-no-supports', 'carousel-no-scroll-snap', 'fixed-max-height-no-overflow', 'focus-obscured-by-fixed-element',
+  'framework-hydration-on-static-page', 'hover-only-affordance', 'inp-estimate-over-budget', 'missing-content-visibility',
+  'modal-no-overscroll-behavior', 'motion-persists-under-reduced-motion', 'no-visible-focus-indicator', 'reflow-horizontal-scroll-at-320',
+  'stale-inset-area', 'text-spacing-clips-content', 'webkit-overflow-scrolling-touch',
 ];
 
 const DEFERRED = [
@@ -68,20 +69,66 @@ const DEFERRED = [
   'video-missing-gpu-hint-in-modal', 'tap-targets-spacing-under-24', 'missing-touch-action-manipulation',
   'pwa-manifest-no-display-override', 'sw-no-fetch-handler',
 ];
-const ADDED = ['no-sync-xhr', 'viewport-meta-missing'];
+const ADDED = [
+  'no-sync-xhr', 'viewport-meta-missing', 'reflow-horizontal-scroll-at-320', 'text-spacing-clips-content',
+  'focus-obscured-by-fixed-element', 'no-visible-focus-indicator', 'motion-persists-under-reduced-motion',
+];
 
 describe('rule registry', () => {
-  it('ships 65 rules with unique ids: 11 transitions, 13 inp, 24 panels, 17 mobile', () => {
+  it('ships 70 rules with unique ids: 12 transitions, 13 inp, 26 panels, 19 mobile', () => {
     const ids = RULES.map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.length).toBe(65);
-    expect(AREAS.map((a) => RULES.filter((r) => r.area === a).length)).toEqual([11, 13, 24, 17]);
+    expect(ids.length).toBe(70);
+    expect(AREAS.map((a) => RULES.filter((r) => r.area === a).length)).toEqual([12, 13, 26, 19]);
   });
 
-  it('keeps the deferred rules out and ships the two added ones', () => {
+  it('keeps the deferred rules out and ships the added ones', () => {
     const shorts = RULES.map((r) => toShortRuleId(r.id));
     for (const id of DEFERRED) expect(shorts, id).not.toContain(id);
     for (const id of ADDED) expect(shorts, id).toContain(id);
+  });
+
+  it('names css in the methods of every rule that reads a stylesheet, because a baseline relies on it', async () => {
+    const readers = new Set();
+    const spies = RULES.filter((r) => !r.methods.includes('css')).map((r) => ({
+      ...r,
+      check: (ctx) => r.check({ ...ctx, css: new Proxy(ctx.css, { get: (css, key) => { readers.add(r.id); return css[key]; } }) }),
+    }));
+    for (const area of AREAS) expect((await runFixture(area, { rules: spies })).raw.errors).toEqual([]);
+    expect([...readers]).toEqual([]);
+  });
+});
+
+describe('data-atelier-ignore on a runtime finding', () => {
+  // Each rule that reports an element of the running page, the facts it reads, and one element in them that it reports.
+  const REPORTED = [
+    ['tap-target-under-minimum', 'mobile/facts/tap-targets.json', (facts) => facts.sweep.interactive.find((item) => item.selector === '#menu-toggle')],
+    ['missing-content-visibility', 'inp/facts/slow.json', (facts) => facts.sweep.repeatedGroups[0]],
+    ['vta-duplicate-names', 'transitions/facts/masked.json', (facts) => facts.sweep.viewTransitionNames[0]],
+    ['inp-estimate-over-budget', 'inp/facts/slow.json', (facts) => facts.interactions.inp.worst],
+    ['focus-lost-after-close', 'panels/facts/dialogs.json', (facts) => facts.dialogs[0]],
+    ['reflow-horizontal-scroll-at-320', 'mobile/facts/layout.json', (facts) => facts.reflow.offenders[1]],
+    ['text-spacing-clips-content', 'mobile/facts/layout.json', (facts) => facts.textSpacing.clipped[0]],
+    ['focus-obscured-by-fixed-element', 'panels/facts/keyboard.json', (facts) => facts.keyboard.obscured[0]],
+    ['no-visible-focus-indicator', 'panels/facts/keyboard.json', (facts) => facts.keyboard.noIndicator[0]],
+    ['motion-persists-under-reduced-motion', 'transitions/facts/masked.json', (facts) => facts.motion.animations[0]],
+  ];
+
+  it.each(REPORTED)('leaves the element out of %s', async (id, fixture, elementIn) => {
+    const facts = readFixtureJson(fixture);
+    const run = async () => {
+      const { nodes, incomplete, suppressed } = runRule(RULES.find((r) => toShortRuleId(r.id) === id), await contextFor({ 'index.html': '<p>x</p>' }, { dynamic: facts }));
+      return { reported: nodes.length + incomplete.length, suppressed };
+    };
+    const before = await run();
+    elementIn(facts).ignore = [id];
+    expect(await run()).toEqual({ reported: before.reported - 1, suppressed: before.suppressed + 1 });
+  });
+
+  it('is tested for every rule that can have one', () => {
+    // One static rule reads the sweep too, and two dynamic ones report the page and a script.
+    const runtime = [...RULES.filter((r) => r.phase === 'dynamic').map((r) => toShortRuleId(r.id)), 'vta-duplicate-names'];
+    expect([...REPORTED.map(([id]) => id), 'bfcache-not-restored', 'loaf-long-script'].sort()).toEqual(runtime.sort());
   });
 });
 

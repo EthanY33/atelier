@@ -227,12 +227,90 @@ export function fontEntries(cfg) {
 }
 
 /**
+ * The families of a fontEntries entry as both Tailwind emitters write them:
+ * each formatted for CSS, with a generic family appended when the stack has
+ * none (sans-serif, or monospace for the mono slot). The vendor keywords
+ * -apple-system and BlinkMacSystemFont do not count as one, because browsers
+ * without them skip them.
+ * @param {{ key: string, families: { name: string, generic: boolean }[] }} entry
+ * @returns {string[]}
+ */
+export function tailwindFamilies({ key, families }) {
+  const list = families.map(formatFamily);
+  if (!families.some(isCssGeneric)) list.push(SLOT_GENERIC[key] ?? 'sans-serif');
+  return list;
+}
+
+/**
  * The palette entries every emitter uses, with each value checked by cssColor.
  * @param {object} cfg - Brand config.
  * @returns {[string, string][]}
  */
 export function paletteEntries(cfg) {
   return Object.entries(cfg?.palette ?? {}).map(([key, value]) => [key, cssColor(value, `palette.${key}`)]);
+}
+
+// ---------------------------------------------------------------------------
+// Motion and radius
+// ---------------------------------------------------------------------------
+
+/** The brand.json patterns for a duration and a radius: a number and a unit, nothing else. */
+const DURATION = /^\d+(\.\d+)?(ms|s)$/;
+const RADIUS = /^\d+(\.\d+)?(px|rem|em|%)$/;
+
+/**
+ * An easing that is safe to place in a CSS declaration: a CSS easing keyword,
+ * or a CSS easing function whose arguments cannot close its parenthesis.
+ */
+const EASING = /^(linear|ease|ease-in|ease-out|ease-in-out|step-start|step-end|(cubic-bezier|steps|linear)\([a-z0-9 .,%+-]+\))$/i;
+
+/** The entries of a token map, in file order. Throws when a value does not match the pattern. */
+function checkedEntries(tokens, pattern, where, expected) {
+  return Object.entries(tokens ?? {}).map(([key, value]) => {
+    if (typeof value !== 'string' || !pattern.test(value)) {
+      throw new TypeError(`${where}.${key} must be ${expected}, got ${JSON.stringify(value)}`);
+    }
+    return [key, value];
+  });
+}
+
+/**
+ * The motion.duration entries every emitter uses. brand.json only allows
+ * values that pass; like cssColor, the check guards callers that pass a config
+ * to the emitters directly.
+ * @param {object} cfg - Brand config.
+ * @returns {[string, string][]}
+ */
+export function durationEntries(cfg) {
+  return checkedEntries(cfg?.motion?.duration, DURATION, 'motion.duration', 'a duration such as 200ms or 0.25s');
+}
+
+/**
+ * The surfaces.radius entries every emitter uses, checked like durationEntries.
+ * @param {object} cfg - Brand config.
+ * @returns {[string, string][]}
+ */
+export function radiusEntries(cfg) {
+  return checkedEntries(cfg?.surfaces?.radius, RADIUS, 'surfaces.radius', 'a length such as 8px, 0.5rem, 1em or 50%');
+}
+
+/**
+ * The motion.easing entries, trimmed, with the ones no emitter may use set
+ * apart. brand.json allows any string here, and an easing goes into CSS
+ * unquoted, so `ease; } body { ... }` would close the declaration. Such a value
+ * is skipped, not thrown, because a brand.json that holds one is valid.
+ * @param {object} cfg - Brand config.
+ * @returns {{ entries: [string, string][], skipped: [string, unknown][] }}
+ */
+export function easingEntries(cfg) {
+  const entries = [];
+  const skipped = [];
+  for (const [key, value] of Object.entries(cfg?.motion?.easing ?? {})) {
+    const easing = typeof value === 'string' ? value.trim() : '';
+    if (EASING.test(easing)) entries.push([key, easing]);
+    else skipped.push([key, value]);
+  }
+  return { entries, skipped };
 }
 
 // ---------------------------------------------------------------------------

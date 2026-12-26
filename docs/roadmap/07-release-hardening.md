@@ -1,12 +1,24 @@
-Epic label: `epic:release-hardening`. Tracking issue: [#59](https://github.com/EthanY33/atelier/issues/59). Milestone(s): v1.2, v1.3, v1.4. Estimate: 39 h.
-
 # Distribution, supply chain and test hardening
+
+## Scope of [PR #68](https://github.com/EthanY33/atelier/pull/68)
+
+- [#47](https://github.com/EthanY33/atelier/issues/47) pins third-party GitHub Actions to commits and checks the pins in CI. The weekly audit includes root dev dependencies and fixes the outdated package report from [#51](https://github.com/EthanY33/atelier/issues/51). Upgrades remain manual.
+- [#48](https://github.com/EthanY33/atelier/issues/48) checks output paths for all eight skills. Links inside a project may lead to another location in it. A broken link or one leading outside the project causes exit 2. To write elsewhere, supply the destination directly. Ordinary files are written beside the destination and renamed into place. A failed rename leaves the previous file intact. A batch can still finish some files before another fails.
+
+## Deferred
+
+The aggregate coverage floor stays at 70%. The proposed targets in [#49](https://github.com/EthanY33/atelier/issues/49) were 85% line coverage for `html-to-video/index.mjs`, 80% branch coverage for `doctor.mjs` and `probes.mjs`, and 70% branch coverage for `rules/inp/shared.mjs`. Reference images [#50](https://github.com/EthanY33/atelier/issues/50) would need to detect an 8 px shift after downscaling by a factor of ten. Monthly upgrade issues [#51](https://github.com/EthanY33/atelier/issues/51) and npm distribution [#52](https://github.com/EthanY33/atelier/issues/52) remain proposals. The [installation guide](../getting-started.md) covers the existing CLI.
+
+<details>
+<summary>Original proposal and test plan</summary>
+
+The original tracking issue [#59](https://github.com/EthanY33/atelier/issues/59) is closed. These notes include earlier designs and options that were never implemented. See the [API reference](../api.md) for supported behavior.
 
 ## Goal
 
 Make atelier safer to run on untrusted pull-request content, keep its exact-pinned dependencies current without bots, raise test protection where it is thin, and let people install the CLI with `npx` instead of a git clone.
 
-## Current state
+## Starting point
 
 - `.github/workflows/audit.yml` runs `npm audit` for `plugins/atelier` with `--omit=dev` only, so the root dev dependencies (`vitest`, `@vitest/coverage-v8`) that CI runs on three operating systems are never audited. Its `npm outdated --prefix plugins/atelier || true` writes to a log nobody is notified about and ignores the root tree.
 - Every third-party `uses:` line in `ci.yml`, `audit.yml` and `release.yml` is a mutable tag (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`). `release.yml` holds `contents: write` and force-pushes the floating major tag. `scripts/check-versions.mjs` does not check workflows. `ci.yml` also uses the local `./` action.
@@ -63,7 +75,7 @@ Make atelier safer to run on untrusted pull-request content, keep its exact-pinn
 
 Nothing in this epic needs v2.0.
 
-## Task breakdown
+## Original estimates
 
 1. [#47](https://github.com/EthanY33/atelier/issues/47), 3 h, v1.2. Good first issue.
 2. [#48](https://github.com/EthanY33/atelier/issues/48), 7 h, v1.2.
@@ -86,3 +98,5 @@ Nothing in this epic needs v2.0.
 - Package name: `@ethany33/atelier` versus another scope. Needs the maintainer's decision before the npm issue starts.
 - Should the safe-write refusal have an explicit override flag for users who deliberately symlink an output directory? Proposed: an `ATELIER_ALLOW_SYMLINK_OUT=1` style opt-in is a configuration surface to maintain; start without it and add only on request.
 - Which font file to commit for card references, and its license. It must be redistributable under terms compatible with MIT.
+
+</details>

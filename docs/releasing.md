@@ -61,7 +61,7 @@ npm run test:coverage
 npm run smoke:plugin
 ```
 
-`check:versions` fails unless the three version fields and the README badge agree, the CHANGELOG has a `## [X.Y.Z]` section, the marketplace entry carries no version, and any root dev dependency that mirrors a plugin dependency uses the same pin.
+`check:versions` fails unless the three version fields and the README badge agree, the CHANGELOG has a `## [X.Y.Z]` section, the marketplace entry carries no version, any root dev dependency that mirrors a plugin dependency uses the same pin, and every third-party action in the workflows and `action.yml` is pinned to a commit.
 
 ## 5. Merge to main
 

@@ -99,8 +99,8 @@ describe('registry', () => {
 
   it('validateRule reports every broken field', () => {
     expect(validateRule(null)).toEqual(['rule must be an object']);
-    const problems = validateRule({ id: 'x', area: 'nope', severity: 'bad', confidence: 'x', methods: ['sql'], phase: 'later', requires: ['ftp'], description: '', helpUrl: 'http://x', check: 1 });
-    expect(problems.length).toBe(10);
+    const problems = validateRule({ id: 'x', area: 'nope', severity: 'bad', confidence: 'x', methods: ['sql'], phase: 'later', requires: ['ftp'], needsAllScripts: false, description: '', helpUrl: 'http://x', check: 1 });
+    expect(problems.length).toBe(11);
   });
 });
 
@@ -131,6 +131,14 @@ describe('runner', () => {
     expect(js.nodes.map((n) => n.snippet)).toEqual(['go(1)', 'go(4)']);
     expect(js.suppressed).toBe(2);
     expect(js.nodes[0].location).toBe('a.js:1:1');
+  });
+
+  it('applies the data-atelier-ignore values that come with a runtime finding, its own and those around it', async () => {
+    const found = [['#a', ['r-dyn']], ['#b', ['']], ['#c', ['r-other', 'r-dyn -- by design']], ['#d', ['r-other']], ['#e', []], ['#f', undefined]];
+    const r = mk('r-dyn', (c) => found.map(([selector, ignore]) => ({ node: c.ref.dynamic({ selector, ignore }) })), { phase: 'dynamic' });
+    const res = runRule(r, await contextFor(site, { dynamic: { errors: [] } }));
+    expect(res.nodes.map((n) => n.selector)).toEqual(['#d', '#e', '#f']);
+    expect(res).toMatchObject({ status: 'failed', suppressed: 3, errors: [] });
   });
 
   it('isolates a throwing rule and keeps running the others', async () => {
@@ -185,6 +193,10 @@ describe('runner', () => {
     expect(long.nodes[0].message).toHaveLength(200);
     expect(long.nodes[0].message.endsWith('...')).toBe(true);
     expect(long.nodes[0].data).toEqual({ list: [1.5, 'x'], n: 1.235, nil: null });
+
+    // What a page shows out of one shadow tree has one selector, that of the host.
+    const shadow = mk('r-shadow', (c) => ['Save', 'Delete', 'Save'].map((snippet) => ({ node: c.ref.dynamic({ selector: 'x-tools', snippet }), message: 'm' })), { phase: 'dynamic' });
+    expect(runRule(shadow, await contextFor(site, { dynamic: { errors: [] } })).nodes.map((n) => n.snippet)).toEqual(['Save', 'Delete']);
   });
 
   it('re-runs rendered rules on ctx.rendered and drops nodes already seen', async () => {
@@ -268,6 +280,33 @@ describe('report', () => {
     expect(hl).toEqual({ mobile: { 'tap targets under 44px': 5, 'vh without dvh': 0, 'safe-area gaps': 0, 'touch/scroll hijacks': 0, 'viewport meta': 0, PWA: 0 } });
   });
 
+  it('says directly under Pass: what was not read, in counts only, and nothing when all was read', async () => {
+    const { dir, cleanup } = tempDir();
+    try {
+      const underPass = async () => {
+        const { markdown } = await auditRuntimeUx({ url: join(dir, 'index.html'), rules: [], write: false, timestamp: FIXED_TS });
+        const lines = markdown.split('\n');
+        const at = lines.indexOf('Pass: yes');
+        expect(at).toBeGreaterThan(0);
+        return { line: lines[at + 1], notRead: lines.filter((l) => l.startsWith('Not read:')).length };
+      };
+      // Another origin and print-only sheets are skipped on purpose, so they never count.
+      const skipped = '<link rel="stylesheet" href="https://cdn.example.com/x.css"><link rel="stylesheet" href="print.css" media="print">';
+      writeFiles(dir, {
+        'index.html': `<!doctype html>${skipped}<link rel="stylesheet" href="gone.css"><script src="bad.js"></script><script src="gone.js"></script><script src="./Pass: yes.js"></script>`,
+        'bad.js': 'let = ;',
+      });
+      expect(await underPass()).toEqual({
+        line: 'Not read: 1 same-origin stylesheet could not be loaded; 1 same-origin script failed to parse; 2 same-origin scripts could not be loaded. Problems in such files are not reported. See Coverage.',
+        notRead: 1,
+      });
+      writeFiles(dir, { 'index.html': `<!doctype html>${skipped}<link rel="stylesheet" href="a.css"><script src="a.js"></script>`, 'a.css': '.a{}', 'a.js': 'a();' });
+      expect(await underPass()).toEqual({ line: '', notRead: 0 });
+    } finally {
+      cleanup();
+    }
+  });
+
   it('writes both files when write is true', async () => {
     const { dir, cleanup } = tempDir();
     try {
@@ -334,14 +373,27 @@ describe('options', () => {
     expect(o.timestamp).toBe('2026-01-01T00:00:00.000Z');
     expect(o.outDir).toBe('ux-report');
     expect(o.write).toBe(true);
+    expect(o.failOn).toBe('serious');
     expect(o.limits.maxBytes).toBe(2 * 1024 * 1024);
+  });
+
+  it('gives the whole download 30 s, or three times a longer timeoutMs', () => {
+    const total = (limits) => normalizeOptions({ url: 'x.html', limits }).limits.totalTimeoutMs;
+    expect(total(undefined)).toBe(30_000);
+    expect(total({ timeoutMs: 500 })).toBe(30_000);
+    expect(total({ timeoutMs: 10_000 })).toBe(30_000);
+    expect(total({ timeoutMs: 60_000 })).toBe(180_000);
+    expect(total({ timeoutMs: 60_000, totalTimeoutMs: 5000 })).toBe(5000);
+    expect(total({ totalTimeoutMs: 5000, timeoutMs: 60_000 })).toBe(5000);
+    // Node runs a timer over 2^31 - 1 ms after 1 ms instead, which would end the audit at once.
+    expect(total({ timeoutMs: 1_000_000_000 })).toBe(2 ** 31 - 1);
   });
 
   it('throws USAGE for bad options', () => {
     const bad = [
       undefined, {}, { url: '' }, { url: 'x', areas: ['nav'] }, { url: 'x', areas: [] }, { url: 'x', timestamp: 'yesterday' },
       { url: 'x', limits: { timeoutMs: -1 } }, { url: 'x', limits: { nope: 1 } }, { url: 'x', rules: 'r' }, { url: 'x', allowOrigins: ['ftp://x'] },
-      { url: 'x', dynamicLimits: { maxTabs: 0 } }, { url: 'x', fetchImpl: 1 }, { url: 'x', outDir: '' },
+      { url: 'x', dynamicLimits: { maxTabs: 0 } }, { url: 'x', fetchImpl: 1 }, { url: 'x', outDir: '' }, { url: 'x', failOn: 'high' }, { url: 'x', failOn: '' },
     ];
     for (const b of bad) expect(() => normalizeOptions(b), JSON.stringify(b)).toThrow(expect.objectContaining({ code: 'USAGE' }));
   });
@@ -462,7 +514,7 @@ describe('dynamic reporting (synthetic facts, no browser)', () => {
     expect(input.page.filePath.endsWith('index.html')).toBe(true);
     expect(input.page.root).toBeTruthy();
     expect(input.toDisplay(new URL('js/app.js', input.page.url).href)).toBe('js/app.js');
-    expect(input.limits).toEqual({ navigationTimeoutMs: 30000, dynamicTimeoutMs: 90000, settleMs: 1000, maxTabs: 12, maxTaps: 12, maxDialogTriggers: 5, maxInteractive: 500 });
+    expect(input.limits).toEqual({ navigationTimeoutMs: 30000, dynamicTimeoutMs: 90000, settleMs: 1000, maxTabs: 12, maxTaps: 12, maxDialogTriggers: 5, maxInteractive: 500, maxKeyboardTabs: 40, motionTimeoutMs: 5000 });
     expect(input.budgets.minTapPx).toBe(44);
     expect(typeof input.launch).toBe('function');
     expect(res.metrics.inpP75Ms).toBe(288);

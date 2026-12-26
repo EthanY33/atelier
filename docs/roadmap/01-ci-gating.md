@@ -1,12 +1,21 @@
-Epic label: `epic:ci-gating`. Tracking issue: [#53](https://github.com/EthanY33/atelier/issues/53). Milestone(s): v1.2. Estimate: 31 h.
-
 # CI gating for the audits
+
+## Scope of [PR #68](https://github.com/EthanY33/atelier/pull/68)
+
+- [#21](https://github.com/EthanY33/atelier/issues/21) uses [one baseline file](../api.md#audit-baseline) for both audits and all pages on a site. Record it with `--update-baseline`, then use `--baseline <file>` in CI. The audit matches counts by page, rule and normalized selector. A new finding can replace a fixed one at the same location without changing the count. An update keeps findings the audit could not check.
+- [#22](https://github.com/EthanY33/atelier/issues/22) adds `--fail-on` to both audits. The default is `serious`. Both accept `--ignore`, and the accessibility audit accepts `--exclude` for selectors. The [Action](../api.md#github-action) takes these settings as inputs. The proposed config file, `--disable-rule`, include filter and per-rule severity changes remain deferred.
+- [Runtime UX reports](../api.md#ux-rawjson) now use schema 1.1. The new fields are `summary.failOn` and, when using a baseline, `summary.baselined` and `rules[].baselined`.
+
+<details>
+<summary>Original proposal and test plan</summary>
+
+The original tracking issue [#53](https://github.com/EthanY33/atelier/issues/53) is closed. These notes include earlier designs and options that were never implemented. See the [API reference](../api.md) for supported behavior.
 
 ## Goal
 
 Let a team with an existing site turn on the accessibility and runtime UX gates in CI today, fail only on new problems, and tune the failure threshold and rule set for their design system, without forking atelier or disabling rules everywhere.
 
-## Current state
+## Starting point
 
 - `plugins/atelier/skills/runtime-ux-audit/lib/report-raw.mjs`, `summarize()`: `pass` is `critical + serious === 0`. The CLI exits 1 whenever that is false.
 - `plugins/atelier/skills/accessibility-design-audit/index.mjs`, `runCli`: exits 1 on any critical or serious axe violation. `auditPage` builds `new AxeBuilder({ page }).withTags(tags)` and nothing else, so there is no way to disable an axe rule or exclude a region.
@@ -54,7 +63,7 @@ The result: a legacy page with a few known serious findings cannot enable the ga
 
 Nothing in this epic needs v2.0.
 
-## Task breakdown
+## Original estimates
 
 1. [#21](https://github.com/EthanY33/atelier/issues/21), 17 h. Fingerprinting, baseline schema, both CLIs, report sections, `ux-raw.json` 1.1, Action input, docs.
 2. [#22](https://github.com/EthanY33/atelier/issues/22), 14 h. Config schema and loader, threshold, overrides in both reports, a11y include, exclude and disable, Action inputs, docs.
@@ -79,3 +88,5 @@ Order: the baseline first. The config work then reuses the same "effective findi
 - Should `--update-baseline` refuse to drop entries for findings that still exist but moved to a lower severity, or simply rewrite the file? Proposed: rewrite, since the file is committed and reviewed in a diff.
 - Should `audits.json` also hold the baseline path so the Action needs one input instead of two? Proposed: yes, as an optional `baseline` key.
 - If the config issue slips to v1.3, it needs its own `schemaVersion` bump (`"1.2"`). Decide at release time.
+
+</details>

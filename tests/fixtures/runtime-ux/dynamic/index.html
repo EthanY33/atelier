@@ -19,18 +19,18 @@
 <header>
   <button class="icon" id="menu" aria-label="Menu"></button>
   <button id="buy">Buy</button>
-  <button id="open-custom" aria-haspopup="dialog" aria-controls="custom">Open custom</button>
+  <button id="open-custom" aria-haspopup="dialog" aria-controls="custom" data-atelier-ignore="focus-lost-after-close">Open custom</button>
   <button id="open-native" aria-haspopup="dialog">Open native</button>
 </header>
 <p>Read the <a href="/terms.html">terms</a> before you buy anything.</p>
 <p id="status">Ready</p>
-<div class="card">A</div>
+<div class="card" data-atelier-ignore="vta-duplicate-names">A</div>
 <div class="card">B</div>
 <div class="modal" id="custom" role="dialog" aria-modal="true" aria-label="Custom" hidden>
   <button id="custom-close" class="close">Close</button>
 </div>
 <dialog id="native" aria-label="Native"><form method="dialog"><button>Close</button></form></dialog>
-<ul id="feed">
+<ul id="feed" data-atelier-ignore="missing-content-visibility">
   <li class="item">1</li><li class="item">2</li><li class="item">3</li><li class="item">4</li><li class="item">5</li>
   <li class="item">6</li><li class="item">7</li><li class="item">8</li><li class="item">9</li><li class="item">10</li>
   <li class="item">11</li><li class="item">12</li><li class="item">13</li><li class="item">14</li><li class="item">15</li>

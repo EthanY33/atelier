@@ -21,7 +21,7 @@ export function isNodeRef(node) {
   return Boolean(node && typeof node === 'object' && node[REF_META]);
 }
 
-/** Internal metadata of a NodeRef (anchorEl, model, cssNode, script, jsLine). */
+/** Internal metadata of a NodeRef (anchorEl, model, cssNode, script, jsLine, ignore). */
 export function refMeta(node) {
   return node?.[REF_META] ?? null;
 }
@@ -56,7 +56,7 @@ function deepFreeze(value, seen = new WeakSet()) {
 export function buildContext(collected, { options, budgets, brand = null, dynamic = null, rendered = null }) {
   const { html, urls } = collected;
   const css = buildCssModel(collected.sheets, { complete: collected.cssComplete });
-  const js = buildJsModel(collected.scripts, { complete: collected.jsComplete });
+  const js = buildJsModel(collected.scripts, { complete: collected.jsComplete, unread: collected.unreadScripts });
   const docDisplay = collected.page.displayUrl;
   const headers = collected.page.headers ?? {};
   const csp = parseCsp(collected.page.kind === 'http' ? headers['content-security-policy'] : null, collected.cspMetas ?? []);
@@ -157,9 +157,13 @@ export function buildContext(collected, { options, budgets, brand = null, dynami
       return makeRef('document', snippet ?? String(label ?? ''), loc, { order: ORDER_PAGE, line: 0, column: 0, anchorEl: null, kind: 'page' });
     },
 
-    /** Runtime ref from dynamic facts. location defaults to '(runtime)'. */
-    dynamic({ selector, snippet, location } = {}) {
-      return makeRef(selector ?? 'document', snippet ?? '', location ?? '(runtime)', { order: ORDER_RUNTIME, line: 0, column: 0, anchorEl: null, kind: 'dynamic' });
+    /**
+     * Runtime ref from dynamic facts. location defaults to '(runtime)'. ignore
+     * is the list a fact has when data-atelier-ignore marks its element or
+     * something around it.
+     */
+    dynamic({ selector, snippet, location, ignore } = {}) {
+      return makeRef(selector ?? 'document', snippet ?? '', location ?? '(runtime)', { order: ORDER_RUNTIME, line: 0, column: 0, anchorEl: null, kind: 'dynamic', ignore });
     },
   });
 

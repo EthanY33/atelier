@@ -1,8 +1,8 @@
 /**
  * Mobile rules: viewport meta, viewport units, safe areas, the on-screen
- * keyboard, touch and wheel listeners, tap targets, hover reveals, scroll
- * containers and Home Screen icons. Each rule follows the contract checked by
- * validateRule in ../../lib/runner.mjs.
+ * keyboard, touch and wheel listeners, tap targets, reflow, text spacing,
+ * hover reveals, scroll containers and Home Screen icons. Each rule follows
+ * the contract checked by validateRule in ../../lib/runner.mjs.
  */
 import {
   carouselNoScrollSnap, fixedHeaderVhSized, hoverOnlyAffordance, modalNoOverscrollBehavior,
@@ -11,6 +11,7 @@ import {
 import {
   doubleTapJsOverride, nonPassiveTouchListener, pushPermissionNoDisplayModeGuard, scrollHijack,
 } from './js.mjs';
+import { reflowHorizontalScrollAt320, textSpacingClipsContent } from './layout.mjs';
 import { pwaNoAppleTouchIcon } from './pwa.mjs';
 import { tapTargetUnderMinimum } from './tap.mjs';
 import {
@@ -24,6 +25,8 @@ export const rules = [
   envSafeAreaWithoutViewportFitCover,
   fixedBottomNoSafeArea,
   tapTargetUnderMinimum,
+  reflowHorizontalScrollAt320,
+  textSpacingClipsContent,
   nonPassiveTouchListener,
   scrollHijack,
   userScalableNo,

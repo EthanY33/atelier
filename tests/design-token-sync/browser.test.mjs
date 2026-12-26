@@ -1,7 +1,8 @@
 /**
  * Checks the generated CSS and Tailwind font lists in a real browser: the
- * values must be valid font-family lists (not one quoted string), and a
- * hostile typography value must stay inside its declaration.
+ * values must be valid font-family lists (not one quoted string), a hostile
+ * typography or easing value must stay inside the :root rule, and every
+ * duration, easing and radius must be valid for the property it is meant for.
  * Skips when Playwright's Chromium is not installed.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -102,5 +103,36 @@ describe('generated fonts in Chromium', () => {
     expect(mono).toBe(monospace);
     // Without the appended generic the stack falls through to the browser default, so this check has teeth.
     expect(oldMono).not.toBe(monospace);
+  });
+});
+
+describe('generated durations, easings and radii in Chromium', () => {
+  it('every value is valid for its property, and a hostile easing is not there', async (ctx) => {
+    if (!browser) ctx.skip(skipReason);
+    const duration = { none: '0ms', fast: '120ms', slow: '0.4s' };
+    const easing = {
+      linear: 'linear', ease: 'ease', in: 'ease-in', out: 'ease-out', 'in-out': 'ease-in-out', start: 'step-start', end: 'step-end',
+      standard: 'cubic-bezier(0.2, 0, 0, 1)', back: 'cubic-bezier(.34,1.56,.64,1)', dip: 'cubic-bezier(0.5, -0.5, 1, 1)',
+      steps: 'steps(4, jump-end)', bounce: 'linear(0, 0.25 25% 75%, 1)',
+    };
+    const radius = { square: '0px', card: '12px', sm: '0.25rem', bubble: '1.5em', pill: '50%' };
+    const css = emitCss({
+      motion: { duration, easing: { bad: 'ease; } body { display: none } :root { --x: 1', ...easing } }, surfaces: { radius },
+    });
+    const { selectors, supported } = await page.evaluate((text) => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(text);
+      const { style } = sheet.cssRules[0];
+      const property = { duration: 'transition-duration', easing: 'transition-timing-function', radius: 'border-radius' };
+      return {
+        selectors: [...sheet.cssRules].map((r) => r.selectorText),
+        supported: [...style].map((name) => [name, CSS.supports(property[name.split('-')[2]], style.getPropertyValue(name))]),
+      };
+    }, css);
+    expect(selectors).toEqual([':root']);
+    const names = (group, tokens) => Object.keys(tokens).map((key) => `--${group}-${key}`);
+    expect(supported).toEqual([...names('duration', duration), ...names('easing', easing), ...names('radius', radius)].map((name) => [name, true]));
+    // CSS.supports says no to a word that is not an easing, so this check has teeth.
+    expect(await page.evaluate(() => CSS.supports('transition-timing-function', 'springy'))).toBe(false);
   });
 });

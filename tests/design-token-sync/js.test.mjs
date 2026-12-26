@@ -52,6 +52,35 @@ describe('emitJs', () => {
     expect(mod.colors).toEqual({ Object: '#123456', Object_: '#abcdef' });
   });
 
+  it('exports frozen durations, easings and radii when the brand has them', async () => {
+    const motion = { duration: { fast: '120ms', 'extra-slow': '0.4s' }, easing: { out: 'cubic-bezier(0.2, 0, 0, 1)' } };
+    const radius = { sm: '4px', pill: '50%' };
+    const mod = await load(emitJs({ palette: { bg: '#000' }, motion, surfaces: { radius } }));
+    // Only colors also get one const each.
+    expect(Object.keys(mod).sort()).toEqual(['bg', 'colors', 'durations', 'easings', 'fonts', 'radii']);
+    expect([mod.durations, mod.easings, mod.radii]).toEqual([motion.duration, motion.easing, radius]);
+    for (const name of ['durations', 'easings', 'radii']) expect(Object.isFrozen(mod[name]), name).toBe(true);
+  });
+
+  it('reserves the names durations, easings and radii only when that object is written', async () => {
+    const palette = { durations: '#111', easings: '#222', radii: '#333' };
+    const without = await load(emitJs({ palette, motion: { easing: { bad: 'springy' } } }));
+    expect(Object.keys(without).sort()).toEqual(['colors', 'durations', 'easings', 'fonts', 'radii']);
+    expect([without.durations, without.easings, without.radii]).toEqual(['#111', '#222', '#333']);
+
+    const withRadii = await load(emitJs({ palette, surfaces: { radius: { card: '12px' } } }));
+    expect(withRadii.radii).toEqual({ card: '12px' });
+    expect(withRadii.radii_).toBe('#333');
+    expect([withRadii.durations, withRadii.easings]).toEqual(['#111', '#222']);
+  });
+
+  it('cannot be broken out of by a duration, easing or radius key', async () => {
+    const key = "x'; globalThis.pwned = 3; '";
+    const mod = await load(emitJs({ motion: { duration: { [key]: '1ms' }, easing: { [key]: 'ease' } }, surfaces: { radius: { [key]: '1px' } } }));
+    expect(globalThis.pwned).toBeUndefined();
+    expect([mod.durations, mod.easings, mod.radii]).toEqual([{ [key]: '1ms' }, { [key]: 'ease' }, { [key]: '1px' }]);
+  });
+
   it('cannot be broken out of by a key or value', async () => {
     const key = "x'; globalThis.pwned = 1; '";
     const mod = await load(emitJs({ palette: { [key]: '#fff' }, typography: { body: "a'; globalThis.pwned = 2; '</script>" } }));

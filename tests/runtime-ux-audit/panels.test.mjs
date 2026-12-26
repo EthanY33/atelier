@@ -56,6 +56,8 @@ describe('panels registry', () => {
     'backdrop-filter-on-opaque-fill': ['moderate', 'high', 'static'],
     'backdrop-filter-on-video-modal': ['serious', 'high', 'static'],
     'fixed-nav-backdrop-filter-under-modal': ['moderate', 'medium', 'static'],
+    'focus-obscured-by-fixed-element': ['serious', 'high', 'dynamic'],
+    'no-visible-focus-indicator': ['moderate', 'medium', 'dynamic'],
   };
 
   it('ships every panels rule of the design with its severity, confidence and phase', () => {
@@ -1060,6 +1062,60 @@ describe('focus-lost-after-close', () => {
   });
 });
 
+describe('keyboard focus rules', () => {
+  const OBSCURED = 'focus-obscured-by-fixed-element';
+  const INDICATOR = 'no-visible-focus-indicator';
+  const facts = readFixtureJson('panels/facts/keyboard.json');
+  const on = (keyboard) => ({ dynamic: { ...facts, keyboard } });
+
+  it('do not apply without the walk or on a page that takes no focus', async () => {
+    for (const rule of [OBSCURED, INDICATOR]) {
+      expect(await check(rule, page()), rule).toMatchObject({ status: 'skipped', reason: 'dynamic-only' });
+      // Facts recorded before the probe existed have no such key.
+      for (const missing of [null, undefined]) {
+        expect(await check(rule, page(), on(missing)), rule).toMatchObject({ status: 'notApplicable', reason: 'the keyboard focus probe did not run' });
+      }
+      expect(await check(rule, page(), on({ stops: 0, obscured: [], noIndicator: [] })), rule).toMatchObject({ status: 'notApplicable', reason: 'nothing on the page takes keyboard focus' });
+      expect((await check(rule, page(), on({ stops: 3, obscured: [], noIndicator: [] }))).status, rule).toBe('passed');
+    }
+  });
+
+  it('names a control hidden while it has focus and what hides it, and asks for review when the cover may be see-through', async () => {
+    const res = await check(OBSCURED, page(), { dynamic: facts });
+    expect(res.violation).toMatchObject({ severity: 'serious', confidence: 'high', methods: ['dom'], helpUrl: 'https://www.w3.org/TR/WCAG22/#focus-not-obscured-minimum' });
+    expect(res.nodes).toEqual([{
+      selector: '#pricing',
+      snippet: 'a "Pricing"',
+      location: '(runtime)',
+      message: 'It is hidden behind #site-header when it gets keyboard focus; give the element that scrolls a scroll-padding as large as that cover.',
+      data: { coveredBy: '#site-header' },
+    }]);
+    expect(res.incomplete.map((n) => [n.selector, n.message, n.data])).toEqual([[
+      'body > footer > a',
+      'When it gets keyboard focus it is behind body > div.cookies, which may be see-through; check that it can still be made out.',
+      { coveredBy: 'body > div.cookies' },
+    ]]);
+    // data-atelier-ignore marks #archive or something around it.
+    expect(res.suppressed).toBe(1);
+
+    const review = await check(OBSCURED, page(), on({ ...facts.keyboard, obscured: [facts.keyboard.obscured[1]] }));
+    expect(review).toMatchObject({ status: 'incomplete', nodes: [] });
+  });
+
+  it('lists the controls that do not show focus, and says when the control itself is out of sight', async () => {
+    const res = await check(INDICATOR, page(), { dynamic: facts });
+    expect(res.violation).toMatchObject({ severity: 'moderate', confidence: 'medium', methods: ['dom'], helpUrl: 'https://www.w3.org/TR/WCAG22/#focus-visible' });
+    const plain = 'Nothing on it or next to it changes when it gets keyboard focus; give it a :focus-visible style that shows, such as an outline.';
+    const unseen = 'It cannot be seen when it gets keyboard focus, and nothing next to it changes; show it on focus, or take it out of the tab order (hidden, inert or tabindex="-1").';
+    expect(res.nodes.map((n) => [n.selector, n.snippet, n.message])).toEqual([
+      ['#subscribe', 'button "Subscribe"', plain],
+      // No text and no name: the tag alone.
+      ['body > main > button.dots', 'button', plain],
+      ['body > nav.drawer > a', 'a "Home"', unseen],
+    ]);
+  });
+});
+
 describe('rendered DOM re-run', () => {
   const facts = readFixtureJson('panels/facts/rendered.json');
   const site = page({
@@ -1135,5 +1191,12 @@ describe('panels fixture', () => {
     const v = res.raw.violations.find((x) => x.ruleId === 'atelier/runtime-ux/focus-lost-after-close');
     expect(v.nodes.length).toBe(3);
     expect(res.markdown).toContain('Dynamic findings reflect Chromium-only APIs.');
+  });
+
+  it('matches the dynamic goldens with synthetic keyboard facts', async () => {
+    const res = await runFixture('panels', { dynamic: true, dynamicImpl: async () => readFixtureJson('panels/facts/keyboard.json') });
+    expectGolden('panels.dynamic.report.md', res.markdown);
+    expectGolden('panels.dynamic.raw.json', rawJson(res.raw));
+    expectAsciiNoDash(res.markdown, 'panels dynamic report');
   });
 });

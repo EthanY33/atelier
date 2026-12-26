@@ -142,4 +142,31 @@ describe('workflow wiring', () => {
     expect(check.match(/needs: \[(.*)\]/)[1].split(', ')).toEqual(jobs.filter((j) => j !== 'check'));
     expect(check).toMatch(/^ {4}if: always\(\)$/m);
   });
+
+  describe('weekly audit', () => {
+    const audit = read('.github/workflows/audit.yml').replace(/^ *#.*\n/gm, '');
+    const steps = audit.split(/\n(?= {6}- )/).slice(1);
+
+    it('fails on an advisory in either package tree, and one does not hide the other', () => {
+      const audits = steps.filter((s) => s.includes('npm audit'));
+      expect(audits.map((s) => s.match(/npm audit.*/)[0])).toEqual([
+        'npm audit --prefix plugins/atelier --omit=dev --audit-level=moderate',
+        'npm audit --audit-level=high',
+      ]);
+      expect(audits[1]).toContain('if: ${{ !cancelled() }}');
+      expect(audit).not.toContain('continue-on-error');
+    });
+
+    // npm outdated compares installed files. Without an install it lists every
+    // plugin pin as MISSING and leaves out the root dev dependencies.
+    it('installs both package trees before it lists outdated pins', () => {
+      const report = steps.find((s) => s.includes('npm outdated'));
+      expect(report.match(/npm .*/g)).toEqual([
+        'npm ci --ignore-scripts --no-audit --no-fund',
+        'npm ci --ignore-scripts --no-audit --no-fund --prefix plugins/atelier',
+        'npm outdated || true',
+        'npm outdated --prefix plugins/atelier || true',
+      ]);
+    });
+  });
 });

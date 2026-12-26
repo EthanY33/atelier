@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "tool": "atelier/runtime-ux-audit",
   "url": "index.html",
   "timestamp": "2026-01-01T00:00:00.000Z",
@@ -22,6 +22,7 @@
   },
   "summary": {
     "pass": false,
+    "failOn": "serious",
     "rules": {
       "critical": 2,
       "serious": 4,
@@ -461,6 +462,13 @@
       "status": "failed"
     },
     {
+      "id": "atelier/runtime-ux/reflow-horizontal-scroll-at-320",
+      "area": "mobile",
+      "severity": "serious",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
       "id": "atelier/runtime-ux/scroll-hijack",
       "area": "mobile",
       "severity": "critical",
@@ -470,6 +478,13 @@
       "id": "atelier/runtime-ux/tap-target-under-minimum",
       "area": "mobile",
       "severity": "serious",
+      "status": "skipped",
+      "reason": "dynamic-only"
+    },
+    {
+      "id": "atelier/runtime-ux/text-spacing-clips-content",
+      "area": "mobile",
+      "severity": "moderate",
       "status": "skipped",
       "reason": "dynamic-only"
     },

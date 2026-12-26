@@ -9,11 +9,11 @@
 const round = (n) => Math.round(n);
 
 /**
- * @param {Array<{ interactionId: number, name: string, target: string|null, startTime: number, duration: number, processingStart: number, processingEnd: number }>} entries
+ * @param {Array<{ interactionId: number, name: string, target: string|null, startTime: number, duration: number, processingStart: number, processingEnd: number, ignore?: string[] }>} entries
  * @param {number|null} [interactionCount] - performance.interactionCount (Chromium), or null
  * @param {{ attempted?: number }} [opts] - attempted: interactions the probe performed
  * @returns {{ estimateMs: number|null, p75InteractionMs: number|null, maxMs: number|null, count: number, belowThreshold: boolean,
- *   worst: { name: string, target: string|null, inputDelayMs: number, processingMs: number, presentationMs: number }|null }}
+ *   worst: { name: string, target: string|null, inputDelayMs: number, processingMs: number, presentationMs: number, ignore?: string[] }|null }}
  */
 export function summarizeInteractions(entries, interactionCount = null, { attempted = 0 } = {}) {
   const groups = new Map();
@@ -69,6 +69,7 @@ export function summarizeInteractions(entries, interactionCount = null, { attemp
       inputDelayMs: part(start, ps),
       processingMs: part(ps, pe),
       presentationMs: start === null || pe === null ? 0 : Math.max(0, round(start + w.duration - pe)),
+      ...(w.ignore && { ignore: w.ignore }),
     },
   };
 }

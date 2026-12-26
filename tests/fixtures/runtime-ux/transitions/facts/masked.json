@@ -29,5 +29,13 @@
   },
   "dialogs": [],
   "bfcache": { "supported": true, "restored": false, "reasons": ["masked"] },
+  "motion": {
+    "animations": [
+      { "selector": "body > main > section.hero > h1", "pseudoElement": null, "kind": "animation", "name": "float", "durationMs": 3000, "infinite": true },
+      { "selector": "body > main > aside.promo", "pseudoElement": "::before", "kind": "animation", "name": "slide-in", "durationMs": 400, "infinite": false },
+      { "selector": "body > main > ul.products > li.card:nth-of-type(1)", "pseudoElement": null, "kind": "transition", "name": "transform", "durationMs": 600, "infinite": false },
+      { "selector": "body > main > ul.products > li.card:nth-of-type(2)", "pseudoElement": null, "kind": "script", "name": "margin-top", "durationMs": 800, "infinite": false }
+    ]
+  },
   "errors": []
 }

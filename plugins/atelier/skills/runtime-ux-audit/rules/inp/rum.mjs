@@ -21,6 +21,7 @@ export const missingWebVitalsOnInp = defineRule({
   severity: 'moderate',
   confidence: 'high',
   methods: ['js'],
+  needsAllScripts: true,
   description: 'The page reports Core Web Vitals with web-vitals but never registers onINP, so field responsiveness is not measured.',
   helpUrl: 'https://www.npmjs.com/package/web-vitals',
   check(ctx) {

@@ -1,5 +1,5 @@
 name: atelier audits
-description: Run atelier's accessibility and runtime-UX audits on a page or built HTML file and fail on critical or serious findings.
+description: Run atelier's accessibility and runtime-UX audits on a page or HTML file. Fails on critical or serious findings by default.
 author: Ethan Yucetepe
 branding:
   icon: check-square
@@ -7,28 +7,70 @@ branding:
 
 inputs:
   target:
-    description: URL, file:// URL or path to an HTML file (relative to the workspace).
+    description: URL, file:// URL, path to an HTML file or a glob such as dist/**/*.html (both relative to the workspace). One per line for several.
     required: true
+  max-targets:
+    description: The most pages target may add up to. With more, the action exits 2 before any audit.
+    default: '25'
   audits:
     description: Comma-separated audits to run. Any of a11y, ux.
     default: a11y,ux
   dynamic:
     description: Also run runtime-ux-audit's dynamic pass in Chromium (slower).
     default: 'false'
+  wcag:
+    description: WCAG version for the a11y audit, '2.0', '2.1' or '2.2' (quoted, because YAML reads 2.0 as 2). Default is the audit's own default, 2.1.
+    default: ''
   brand:
     description: Path to a brand.json whose targets and motion sections set the budgets.
     default: ''
   root:
     description: Folder whose files a local page may load (for example the build folder when pages link ../ assets). Default is the HTML file's folder. Ignored for http(s) targets.
     default: ''
+  fail-on:
+    description: Fail on findings this serious or worse. One of critical, serious, moderate, minor, or none to only report them. Default is serious. An audit that could not run always fails.
+    default: ''
+  baseline:
+    description: Path to a baseline file that the CLI wrote with --update-baseline. Both audits leave out the known findings in it, so only new ones count. A file that is missing or cannot be read fails the job.
+    default: ''
+  a11y-ignore:
+    description: axe rule ids for the accessibility audit to skip, separated by commas or newlines.
+    default: ''
+  a11y-exclude:
+    description: CSS selectors of what the accessibility audit leaves out, one per line. Quote one like '#cookie-banner', because YAML reads a bare hash as a comment.
+    default: ''
+  ux-ignore:
+    description: Rule ids for the runtime-UX audit to skip, short or full, separated by commas or newlines.
+    default: ''
   out:
-    description: Directory for the reports.
+    description: Directory for the reports. Each page of a list or a glob gets a folder of its own in it.
     default: atelier-reports
+  annotations:
+    description: Show each failed rule as an error or a warning on the pull request and in the log. Only the value false turns this off.
+    default: 'true'
 
 outputs:
   report-dir:
-    description: Directory holding a11y-report.md, ux-report.md and their raw JSON.
+    description: The out directory, with the reports and their raw JSON in it.
     value: ${{ inputs.out }}
+  exit-code:
+    description: 0 when no finding is at the fail-on level or worse, 1 when one is, 2 when an audit could not run, if only on one of several pages, or target cannot be used. Empty when the action failed before the audits.
+    value: ${{ steps.audits.outputs.exit-code }}
+  a11y-critical:
+    description: Number of critical rules that failed in the accessibility audit. Empty when that audit finished on no page.
+    value: ${{ steps.audits.outputs.a11y-critical }}
+  a11y-serious:
+    description: Number of serious rules that failed in the accessibility audit. Empty when that audit finished on no page.
+    value: ${{ steps.audits.outputs.a11y-serious }}
+  ux-critical:
+    description: Number of critical rules that failed in the runtime-UX audit. Empty when that audit finished on no page.
+    value: ${{ steps.audits.outputs.ux-critical }}
+  ux-serious:
+    description: Number of serious rules that failed in the runtime-UX audit. Empty when that audit finished on no page.
+    value: ${{ steps.audits.outputs.ux-serious }}
+  violations-total:
+    description: Number of rules of any severity that failed, over the audits that finished. Empty when none did.
+    value: ${{ steps.audits.outputs.violations-total }}
 
 runs:
   using: composite
@@ -63,44 +105,105 @@ runs:
         (cd "$GITHUB_ACTION_PATH/plugins/atelier" && node node_modules/playwright/cli.js install --with-deps chromium)
 
     - name: Run audits
+      id: audits
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        MAX_TARGETS: ${{ inputs.max-targets }}
         AUDITS: ${{ inputs.audits }}
         DYNAMIC: ${{ inputs.dynamic }}
+        WCAG: ${{ inputs.wcag }}
         BRAND: ${{ inputs.brand }}
         ROOT: ${{ inputs.root }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        BASELINE: ${{ inputs.baseline }}
+        A11Y_IGNORE: ${{ inputs.a11y-ignore }}
+        A11Y_EXCLUDE: ${{ inputs.a11y-exclude }}
+        UX_IGNORE: ${{ inputs.ux-ignore }}
         OUT: ${{ inputs.out }}
+        ANNOTATIONS: ${{ inputs.annotations }}
       run: |
         set -u
-        cli="$GITHUB_ACTION_PATH/plugins/atelier/bin/atelier"
+        plugin="$GITHUB_ACTION_PATH/plugins/atelier"
+        cli="$plugin/bin/atelier"
+        # A message can quote a page or a file, and GitHub's runner would obey a
+        # workflow command in there. So none counts until commands_on. All goes to
+        # stdout, because the runner reads stderr first and could see it too early.
+        exec 2>&1
+        token="$RANDOM$RANDOM$RANDOM$RANDOM"
+        echo "::stop-commands::$token"
+        commands_on() {
+          if [ -n "$token" ]; then echo "::$token::"; fi
+          token=
+        }
+        # Every way out of this step sets the exit-code output.
+        finish() {
+          commands_on
+          echo "exit-code=$1" >> "$GITHUB_OUTPUT"
+          exit "$1"
+        }
+        # A line per page: the folder for its reports, a tab and the page.
+        pages="$(node "$plugin/scripts/action-targets.mjs")" || finish 2
         status=0
         ran=0
-        IFS=',' read -ra list <<< "$(printf '%s' "$AUDITS" | tr '\r\n' ',,')"
-        for audit in ${list[@]+"${list[@]}"}; do
-          audit="$(echo "$audit" | tr -d '[:space:]')"
-          case "$audit" in
+        # add_each FLAG TEXT: adds FLAG=<line> to args for each line of TEXT. The
+        # = keeps a line that starts with a dash from being read as a flag.
+        add_each() {
+          while read -r line; do
+            if [ -n "$line" ]; then args+=("$1=$line"); fi
+          done <<< "$(printf '%s' "$2" | tr '\r' '\n')"
+        }
+        # run_audit NAME: audits $page, with the reports in $dir.
+        run_audit() {
+          case "$1" in
             a11y)
               ran=$((ran + 1))
-              args=("$TARGET" --out "$OUT/a11y")
+              args=("$page" --out "$dir/a11y")
+              [ -n "$WCAG" ] && args+=(--wcag "$WCAG")
               [ -n "$ROOT" ] && args+=(--root "$ROOT")
-              node "$cli" a11y "${args[@]}" || status=$(( $? > status ? $? : status )) ;;
+              [ -n "$FAIL_ON" ] && args+=("--fail-on=$FAIL_ON")
+              [ -n "$BASELINE" ] && args+=("--baseline=$BASELINE")
+              add_each --ignore "$(printf '%s' "$A11Y_IGNORE" | tr ',' '\n')"
+              add_each --exclude "$A11Y_EXCLUDE"
+              a11y_code=0
+              node "$cli" a11y "${args[@]}" || a11y_code=$?
+              status=$(( a11y_code > status ? a11y_code : status )) ;;
             ux)
               ran=$((ran + 1))
-              args=("$TARGET" --out "$OUT/ux")
+              args=("$page" --out "$dir/ux")
               [ "$DYNAMIC" = "true" ] && args+=(--dynamic)
               [ -n "$BRAND" ] && args+=(--brand "$BRAND")
               [ -n "$ROOT" ] && args+=(--root "$ROOT")
-              node "$cli" ux "${args[@]}" || status=$(( $? > status ? $? : status )) ;;
+              [ -n "$FAIL_ON" ] && args+=("--fail-on=$FAIL_ON")
+              [ -n "$BASELINE" ] && args+=("--baseline=$BASELINE")
+              add_each --ignore "$(printf '%s' "$UX_IGNORE" | tr ',' '\n')"
+              ux_code=0
+              node "$cli" ux "${args[@]}" || ux_code=$?
+              status=$(( ux_code > status ? ux_code : status )) ;;
             "") ;;
-            *) echo "Unknown audit: $audit (expected a11y or ux)"; exit 2 ;;
+            *) echo "Unknown audit: $1 (expected a11y or ux)"; finish 2 ;;
           esac
-        done
+        }
+        IFS=',' read -ra list <<< "$(printf '%s' "$AUDITS" | tr '\r\n' ',,')"
+        results=
+        # On descriptor 3, out of reach of an audit that reads its input.
+        while IFS=$'\t' read -r folder page <&3; do
+          dir="$OUT"
+          if [ "$folder" != . ]; then dir="$OUT/$folder"; fi
+          # Each audit's own exit code, empty when it is not selected.
+          a11y_code=
+          ux_code=
+          for audit in ${list[@]+"${list[@]}"}; do
+            run_audit "$(echo "$audit" | tr -d '[:space:]')"
+          done
+          results+="$folder"$'\t'"$a11y_code"$'\t'"$ux_code"$'\t'"$page"$'\n'
+        done 3<<< "$pages"
         if [ "$ran" -eq 0 ]; then
           echo "No audits selected (audits input: '$AUDITS'); expected a11y, ux or both"
-          exit 2
+          finish 2
         fi
-        for f in "$OUT"/*/*-report.md; do
-          [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"
-        done
-        exit "$status"
+        commands_on
+        # Only the audits decide the exit code, not this report on them.
+        node "$plugin/scripts/action-report.mjs" <<< "$results" ||
+          echo "::warning::atelier could not write the counts, the job summary or the annotations; see the step log. The result of the audits stands."
+        finish "$status"

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Layout probe fixture</title>
+<style>
+  body { margin: 0; font: 16px/20px "Courier New", monospace; }
+  .icon { width: 12px; height: 12px; padding: 0; border: 0; background: #333; }
+  .fixed { width: 600px; }
+  .scroll { overflow-x: auto; }
+  .label { margin: 8px 0; width: 96px; height: 20px; overflow: hidden; }
+</style>
+</head>
+<body>
+<p><button class="icon" id="back" aria-label="Back"></button> <button class="icon" id="forward" aria-label="Forward"></button></p>
+<p data-atelier-ignore="tap-target-under-minimum"><button class="icon" id="undo" aria-label="Undo"></button> <button class="icon" id="redo" aria-label="Redo"></button></p>
+<div class="fixed" id="plans">A box with a fixed width.</div>
+<div class="fixed" id="planner" data-atelier-ignore="reflow-horizontal-scroll-at-320">A canvas tool that needs the room.</div>
+<div class="scroll"><table><tr><td>January</td><td>February</td><td>March</td><td>April</td><td>May</td><td>June</td></tr></table></div>
+<p class="label" id="total">Total due</p>
+<p class="label" id="code" data-atelier-ignore>Total due</p>
+</body>
+</html>

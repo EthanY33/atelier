@@ -33,7 +33,7 @@ CLI flag / API option, default:
 - `--lqip-width` / `lqipWidth`: `24`.
 - `--name` / `name`: output file stem, default the input name without extension. CLI: one input only.
 - API only: `quality` `{ avif: 60, webp: 78, jpg: 80 }`; `background` `#ffffff` (transparent pixels are flattened onto it for JPEG output).
-- Snippet (`buildPictureSnippet`): `--alt` / `alt` (default empty, meaning decorative), `--sizes` / `sizes` (`100vw`), `--base-url` / `baseUrl` (URL prefix, default bare file names), `--loading` / `loading` (`lazy`; use `eager` for the hero/LCP image), `fallbackFormat` and `formats` (taken from the result).
+- Snippet (`buildPictureSnippet`): `--alt` / `alt` (default empty, meaning decorative), `--sizes` / `sizes` (`100vw`), `--base-url` / `baseUrl` (URL prefix, default bare file names), `--loading` / `loading` (`lazy`; use `eager` for the hero/LCP image), `--no-dimensions` / `noDimensions` (leave `width` and `height` off the `<img>`; see Output), `fallbackFormat`, `formats` and `images` (taken from the result).
 - `--json`: print one JSON object per input (the result plus `snippet`) instead of text.
 
 ## Output
@@ -47,15 +47,23 @@ For each source `<name>` in the output folder:
 
 `processImage` resolves to `{ cached, variants, lqip, basename, widths, skippedWidths, formats, fallback, fallbackFormat, lqipPath, source: { path, format, width, height, transparent }, images: [{ path, format, width, height }] }`. `variants` lists the `<source>` files only.
 
-Snippet (a 1000 px wide `Hero Image.jpg`, default widths):
+Snippet (a 1000x667 px `Hero Image.jpg`, default widths):
 
 ```html
 <picture>
   <source type="image/avif" srcset="Hero%20Image-480.avif 480w, Hero%20Image-768.avif 768w, Hero%20Image-1000.avif 1000w" sizes="100vw">
   <source type="image/webp" srcset="Hero%20Image-480.webp 480w, Hero%20Image-768.webp 768w, Hero%20Image-1000.webp 1000w" sizes="100vw">
-  <img src="Hero%20Image-1000.jpg" alt="" loading="lazy" decoding="async">
+  <img src="Hero%20Image-1000.jpg" alt="" loading="lazy" decoding="async" width="1000" height="667">
 </picture>
 ```
+
+`width` and `height` are the size of the `<img>` file, so the browser holds the space and the page does not jump while the picture loads. They also set the size it is shown at, so check that the page has this rule (Tailwind's reset does) and add it when it does not:
+
+```css
+img { max-width: 100%; height: auto; }
+```
+
+The picture is then as wide as its file, or as its container when that is narrower; add `width: 100%` to fill a wider one. Without the rule it keeps its full pixel size on every screen, and CSS that sets only `max-width` stretches it. If the page cannot have the rule, pass `--no-dimensions` (API: `noDimensions: true`): the width then follows `sizes`, and no space is held.
 
 ## Exit codes
 
@@ -68,7 +76,8 @@ Snippet (a 1000 px wide `Hero Image.jpg`, default widths):
 - A rerun is a cache hit only when the input bytes, every option, the pipeline version and the sharp version match and every output file still exists; otherwise it regenerates.
 - One output name per source: in a single CLI run, inputs sharing a stem get distinct names (`hero-png`, `hero-jpg`, plus a short hash when the extension matches too). Across runs, `processImage` refuses to overwrite files that belong to another existing source; pass `--name` or another `--out`.
 - File names keep the source stem, spaces included; the snippet URL-encodes them (a literal `%` becomes `%25`) and HTML-escapes every attribute. `--base-url` keeps any `%XX` escapes it already has.
-- AVIF allows at most 16384 px per side and WebP 16383 px. When a variant would be larger (a long full-page screenshot at 1280 px, say), the input fails before any file is written, and the error names the largest width that fits; pass it with `--widths`. When an input fails partway, the files it wrote are removed.
-- Progressive loading: put the LQIP on the `<img>` as `style="background-size:cover;background-image:url(<lqip>)"`. For transparent images, clear it once the image loads, or it shows through.
+- AVIF allows at most 16384 px per side and WebP 16383 px. When a variant would be larger, the input fails before any file is written. Pass the largest width named in the error with `--widths`.
+- Each output must have its own destination. The command refuses paths that would replace any input in the batch and links that lead out of the project. If regeneration fails partway through, the cache is invalidated and newly created files are removed. Earlier exports and completed replacements stay on disk.
+- Progressive loading: put the LQIP on the `<img>` as `style="background-size:cover;background-image:url(<lqip>)"`. It shows in the space that `width` and `height` hold; with `--no-dimensions` there is none until the image arrives, unless the page's CSS sizes it. For transparent images, clear it once the image loads, or it shows through.
 - Only the first frame of an animated GIF or WebP is used. SVG is rasterized at its intrinsic size, so prefer brand-asset-pipeline for logos.
 - Remote URLs are not fetched: download the image first.

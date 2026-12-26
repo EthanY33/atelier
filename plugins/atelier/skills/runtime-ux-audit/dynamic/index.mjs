@@ -5,7 +5,8 @@
  * runDynamicPass({ page: { kind, url, filePath, root }, toDisplay, budgets,
  * limits, launch, allowOrigins }) resolves to DynamicFacts:
  *   engine, profile, navigation, rendered, sweep, interactions, dialogs,
- *   bfcache (each null when its probe did not run or failed), errors[].
+ *   bfcache, textSpacing, reflow, keyboard, motion (each null when its probe
+ *   did not run or failed), errors[].
  *
  * Sequence (each step isolated; a failure becomes errors[] and later steps
  * still run; a global dynamicTimeoutMs deadline skips what is left):
@@ -16,6 +17,13 @@
  *   3-5. interactions  4x CPU, settle, Tab presses and taps; Event Timing and LoAF
  *   6. dialogs    open each dialog trigger by keyboard, close it, check where focus went
  *   7. bfcache    about:blank and back; restored or notRestoredReasons
+ *   8. text-spacing  first visit: what the WCAG text spacing cuts off
+ *   9. reflow     same load, laid out 320 CSS px wide: what makes the page wider than that
+ *  10. keyboard   first visit: Tab through the page and back; what hides the control
+ *                 that has focus, and which controls do not show that they have it
+ *  11. motion     first visit with prefers-reduced-motion: reduce, scrolled down: what still moves
+ * A first visit has a browser context of its own. By then the taps have
+ * accepted the cookies, and an intro that plays once has played.
  * A launch failure (Chromium or Playwright missing) is thrown, not recorded.
  * For local inputs Chromium runs behind a deny-by-default proxy that forwards
  * only to the loopback server and the allowOrigins origins, with no WebRTC
@@ -32,13 +40,16 @@ import { createPageUrls } from '../lib/url.mjs';
 import { launchUxChromium } from '../lib/browser.mjs';
 import { startServer } from './serve.mjs';
 import {
-  CPU_THROTTLE, DEVICE, LAUNCH_OPTIONS, cleanSweep, doubleRaf, errorMessage, probeBfcache, probeDialogs, runInteractions,
+  CPU_THROTTLE, DEVICE, LAUNCH_OPTIONS, cleanSweep, doubleRaf, errorMessage, freshLoad, networkIdle, probeBfcache, probeDialogs,
+  probeKeyboard, probeMotion, probeReflow, probeTextSpacing, runInteractions,
 } from './probes.mjs';
 
 export { summarizeInteractions } from './inp.mjs';
 
 const OBSERVERS_JS = fileURLToPath(new URL('./browser/observers.js', import.meta.url));
 const SWEEP_JS = fileURLToPath(new URL('./browser/sweep.js', import.meta.url));
+const LAYOUT_JS = fileURLToPath(new URL('./browser/layout.js', import.meta.url));
+const KEYBOARD_JS = fileURLToPath(new URL('./browser/keyboard.js', import.meta.url));
 const MAX_RENDERED_CHARS = 10 * 1024 * 1024;
 const CLOSE_WAIT_MS = 15_000;
 const TIMEOUT = Symbol('dynamic-timeout');
@@ -63,6 +74,10 @@ export function emptyFacts() {
     interactions: null,
     dialogs: null,
     bfcache: null,
+    textSpacing: null,
+    reflow: null,
+    keyboard: null,
+    motion: null,
     errors: [],
   };
 }
@@ -220,12 +235,10 @@ async function startEgressProxy(allowed) {
  * read files under the root and send them anywhere. The proxy above is what
  * stops them: only the server's origin and --allow-origin origins are
  * reachable. This routing aborts the requests Playwright can intercept before
- * they leave the page and collects the origins that were refused, for the
- * report; it does not see shared worker requests or WebRTC. Returns the set
- * of blocked origins.
+ * they leave the page and adds the origins that were refused to blocked, for
+ * the report; it does not see shared worker requests or WebRTC.
  */
-async function restrictEgress(context, allowed) {
-  const blocked = new Set();
+async function restrictEgress(context, allowed, blocked) {
   const originOf = (u) => {
     try {
       const url = new URL(u);
@@ -255,7 +268,6 @@ async function restrictEgress(context, allowed) {
       else ws.close().catch(() => {});
     });
   }
-  return blocked;
 }
 
 /**
@@ -386,55 +398,69 @@ export async function runDynamicPass(input = {}) {
   };
 
   let browser = null;
+  let device = null;
+  // Those of the current visit.
   let context = null;
+  let page = null;
   let launching = null;
   let proxy = null;
-  let blockedOrigins = null;
-  let refusedOrigins = null;
+  const blockedOrigins = new Set();
+  // Refused main-frame navigations (pinMainFrame) that no error has named yet, one set for each visit.
+  const refusedOrigins = [];
   const listOrigins = (origins) => {
     const list = [...origins].sort();
     return list.slice(0, MAX_BLOCKED_SHOWN).join(', ') + (list.length > MAX_BLOCKED_SHOWN ? ` and ${list.length - MAX_BLOCKED_SHOWN} more` : '');
   };
-  // Refused main-frame navigations (pinMainFrame) that no error has named yet.
-  const refusal = () => {
-    const fresh = [...(refusedOrigins ?? [])];
-    if (fresh.length === 0) return null;
-    refusedOrigins.clear();
+  // An error for what was refused in these visits, by default the current one: a probe answers only for its own.
+  const refusal = (visits = refusedOrigins.slice(-1)) => {
+    const fresh = new Set(visits.flatMap((refused) => [...refused]));
+    if (fresh.size === 0) return null;
+    for (const refused of visits) refused.clear();
     return new Error(`navigation to ${listOrigins(fresh)} was refused: the dynamic pass only loads the audited origin; audit that URL directly if that was intended`);
   };
   const noteBlocked = () => {
-    if (blockedOrigins?.size) {
+    if (blockedOrigins.size) {
       errors.push({ probe: 'network', message: `blocked requests to ${listOrigins(blockedOrigins)}; a local page only reaches the loopback server and --allow-origin origins` });
     }
-    const refused = refusal();
+    const refused = refusal(refusedOrigins);
     if (refused) errors.push({ probe: 'navigate', message: refused.message });
+  };
+  const closeContext = async () => {
+    if (context) await Promise.race([context.close().catch(() => {}), sleep(CLOSE_WAIT_MS)]);
   };
   try {
     const allowed = server ? new Set([server.origin, ...(input.allowOrigins ?? [])]) : null;
     if (server) proxy = await startEgressProxy(allowed);
+    // A new page for a first visit, under the same rules as the one before: without its cookies, storage and service workers.
+    const openPage = async () => {
+      await closeContext();
+      // Service worker fetches would bypass the request routing below.
+      context = await browser.newContext(server ? { ...device, serviceWorkers: 'block' } : { ...device });
+      if (server) await restrictEgress(context, allowed, blockedOrigins);
+      const own = await context.newPage();
+      // Popups would hold an opener and block the bfcache; dialogs would block the page.
+      context.on('page', (p) => {
+        if (p !== own) p.close().catch(() => {});
+      });
+      own.on('dialog', (d) => (d.type() === 'beforeunload' ? d.accept() : d.dismiss()).catch(() => {}));
+      own.setDefaultNavigationTimeout(limits.navigationTimeoutMs);
+      own.setDefaultTimeout(Math.min(limits.navigationTimeoutMs, 10_000));
+      await own.addInitScript({ path: OBSERVERS_JS });
+      await own.addInitScript({ path: SWEEP_JS });
+      await own.addInitScript({ path: LAYOUT_JS });
+      await own.addInitScript({ path: KEYBOARD_JS });
+      if (!server) refusedOrigins.push(await pinMainFrame(context, own, targetOrigin));
+      page = own;
+    };
     const setup = async () => {
       launching = Promise.resolve().then(() => launch(proxy
         // <-loopback> drops Chromium's built-in proxy bypass for localhost and 127.0.0.1.
         ? { ...LAUNCH_OPTIONS, proxy: { server: proxy.url, bypass: '<-loopback>' }, args: [...LOCAL_EGRESS_ARGS] }
         : { ...LAUNCH_OPTIONS }));
       browser = await launching;
-      const device = await deviceDescriptor();
-      // Service worker fetches would bypass the request routing below.
-      context = await browser.newContext(server ? { ...device, serviceWorkers: 'block' } : { ...device });
-      if (server) blockedOrigins = await restrictEgress(context, allowed);
-      const page = await context.newPage();
-      // Popups would hold an opener and block the bfcache; dialogs would block the page.
-      context.on('page', (p) => {
-        if (p !== page) p.close().catch(() => {});
-      });
-      page.on('dialog', (d) => (d.type() === 'beforeunload' ? d.accept() : d.dismiss()).catch(() => {}));
-      page.setDefaultNavigationTimeout(limits.navigationTimeoutMs);
-      page.setDefaultTimeout(Math.min(limits.navigationTimeoutMs, 10_000));
-      await page.addInitScript({ path: OBSERVERS_JS });
-      await page.addInitScript({ path: SWEEP_JS });
-      if (!server) refusedOrigins = await pinMainFrame(context, page, targetOrigin);
+      device = await deviceDescriptor();
+      await openPage();
       return {
-        page,
         engine: { name: 'chromium', version: String(browser.version()), headless: 'new' },
         profile: {
           device: DEVICE,
@@ -453,7 +479,6 @@ export async function runDynamicPass(input = {}) {
       noteTimeout();
       return facts;
     }
-    const { page } = session;
     facts.engine = session.engine;
     facts.profile = session.profile;
     /** Throws when the main frame is not on a document of the audited origin. */
@@ -493,7 +518,7 @@ export async function runDynamicPass(input = {}) {
       }
       // An error page is not the page that was asked for: nothing on it is probed.
       if (status !== null && status >= 400) throw new Error(`the page answered Chromium with HTTP ${status}, so it was not probed`);
-      await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+      await networkIdle(page);
       await doubleRaf(page).catch(() => {});
       onAuditedDocument();
       const finalUrl = display(page.url());
@@ -505,7 +530,7 @@ export async function runDynamicPass(input = {}) {
       // The page can navigate itself after load, and a refused navigation
       // leaves an error page behind. The probes that read or drive the loaded
       // document check where it is first, and what was read only counts when
-      // the page is still there afterwards. The dialog and bfcache probes
+      // the page is still there afterwards. The probes from the dialogs on
       // load the target themselves.
       const rendered = await step('sweep', async () => {
         onTarget();
@@ -535,6 +560,40 @@ export async function runDynamicPass(input = {}) {
         return state;
       });
       if (bfcache) facts.bfcache = bfcache.value;
+      // The probes from here on answer only for the document that they started in.
+      // When it went away because the page tried to leave, the error says so.
+      const whyLeft = (err) => {
+        throw refusal() ?? err;
+      };
+      const firstVisit = async () => {
+        await openPage();
+        await freshLoad(page, targetUrl).catch(whyLeft);
+        await networkIdle(page);
+      };
+      // The layout probes share one load, so when it fails both report it. Text
+      // spacing goes first: it compares two layouts of the page, and scripts
+      // that answer a resize late would change it in between.
+      let loaded = null;
+      const pageStep = (probe, measure) => step(probe, async () => {
+        await (loaded ??= firstVisit());
+        onAuditedDocument();
+        return measure(page).catch(whyLeft);
+      });
+      const textSpacing = await pageStep('text-spacing', probeTextSpacing);
+      if (textSpacing) facts.textSpacing = textSpacing.value;
+      const reflow = await pageStep('reflow', probeReflow);
+      if (reflow) facts.reflow = reflow.value;
+      // The walk starts on a page that nothing has resized or scrolled. It can take
+      // several seconds, so it comes after the quicker probes.
+      loaded = null;
+      const keyboard = await pageStep('keyboard', () => probeKeyboard(page, limits.maxKeyboardTabs));
+      if (keyboard) facts.keyboard = keyboard.value;
+      // Its rule never fails the audit, so this is what a page that runs out of time can best do without.
+      const motion = await step('motion', async (errs) => {
+        await openPage();
+        return probeMotion(page, targetUrl, { limits, errors: errs, scrub, onTarget: onAuditedDocument }).catch(whyLeft);
+      });
+      if (motion) facts.motion = motion.value;
     }
     if (expired) noteTimeout();
     noteBlocked();
@@ -547,7 +606,7 @@ export async function runDynamicPass(input = {}) {
     }
     // Closing the context first keeps browser.close() fast (it otherwise waited
     // seconds on the page kept in the back/forward cache).
-    if (context) await Promise.race([context.close().catch(() => {}), sleep(CLOSE_WAIT_MS)]);
+    await closeContext();
     if (browser) await Promise.race([browser.close().catch(() => {}), sleep(CLOSE_WAIT_MS)]);
     if (proxy) await proxy.close();
     if (server) await server.close();

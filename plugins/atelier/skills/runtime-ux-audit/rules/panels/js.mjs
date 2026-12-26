@@ -37,6 +37,7 @@ const focusTrapLibraryNearDialog = panelsRule('focus-trap-library-near-dialog', 
   severity: 'minor',
   confidence: 'high',
   methods: ['js', 'html'],
+  needsAllScripts: true,
   description: 'A focus-trap library ships next to a native <dialog>; showModal() already keeps focus inside the dialog.',
   helpUrl: HELP.dialogElement,
   check(ctx) {
@@ -108,6 +109,7 @@ const customEscapeOnDialogPopover = panelsRule('custom-escape-on-dialog-popover'
   severity: 'minor',
   confidence: 'low',
   methods: ['js', 'html'],
+  needsAllScripts: true,
   description: 'A keydown Escape handler closes modal dialogs or auto popovers, which already close on Escape.',
   helpUrl: HELP.popover,
   check(ctx) {

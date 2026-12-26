@@ -4,6 +4,8 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { DEFAULT_BASELINE } from '../../../lib/baseline.mjs';
+import { DEFAULT_FAIL_ON, FAIL_ON_LEVELS } from '../../../lib/gate.mjs';
 import { UxAuditError } from './errors.mjs';
 import { normalizeOrigin } from './url.mjs';
 import { DEFAULT_LIMITS } from './collect.mjs';
@@ -19,6 +21,8 @@ export const DYNAMIC_LIMITS = Object.freeze({
   maxTaps: 12,
   maxDialogTriggers: 5,
   maxInteractive: 500,
+  maxKeyboardTabs: 40,
+  motionTimeoutMs: 5000,
 });
 
 /** 'no-unload-handler' or the full id -> 'atelier/runtime-ux/no-unload-handler'. */
@@ -32,6 +36,9 @@ export function toShortRuleId(id) {
   const s = String(id ?? '');
   return s.startsWith(RULE_PREFIX) ? s.slice(RULE_PREFIX.length) : s;
 }
+
+/** The longest delay a Node timer takes. Past it, the timer fires after 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -73,6 +80,9 @@ export function normalizeOptions(opts) {
   const ignore = [...new Set((Array.isArray(opts.ignore) ? opts.ignore : opts.ignore ? [opts.ignore] : [])
     .map((id) => String(id).trim()).filter(Boolean).map(toFullRuleId))].sort();
 
+  const failOn = opts.failOn ?? DEFAULT_FAIL_ON;
+  if (!FAIL_ON_LEVELS.includes(failOn)) throw usage(`Unknown fail-on level: ${JSON.stringify(failOn)}. Use ${FAIL_ON_LEVELS.join(', ')}.`);
+
   const allowOrigins = [...new Set((Array.isArray(opts.allowOrigins) ? opts.allowOrigins : opts.allowOrigins ? [opts.allowOrigins] : [])
     .map(normalizeOrigin))].sort();
 
@@ -80,6 +90,10 @@ export function normalizeOptions(opts) {
   for (const [k, v] of Object.entries(opts.limits ?? {})) {
     if (!(k in DEFAULT_LIMITS)) throw usage(`Unknown limit: ${k}`);
     limits[k] = positiveInt(v, `limits.${k}`);
+  }
+  // Without this, --timeout could never let one request run past the 30 s all requests share.
+  if (opts.limits?.totalTimeoutMs === undefined) {
+    limits.totalTimeoutMs = Math.min(Math.max(limits.totalTimeoutMs, 3 * limits.timeoutMs), MAX_TIMER_MS);
   }
   const dynamicLimits = { ...DYNAMIC_LIMITS };
   for (const [k, v] of Object.entries(opts.dynamicLimits ?? {})) {
@@ -92,6 +106,9 @@ export function normalizeOptions(opts) {
   if (opts.dynamicImpl !== undefined && typeof opts.dynamicImpl !== 'function') throw usage('dynamicImpl must be a function.');
   if (opts.outDir !== undefined && (typeof opts.outDir !== 'string' || !opts.outDir.trim())) throw usage('outDir must be a non-empty string.');
   if (opts.root !== undefined && opts.root !== null && typeof opts.root !== 'string') throw usage('root must be a string.');
+  const baseline = opts.baseline ?? undefined;
+  if (baseline !== undefined && (typeof baseline !== 'string' || !baseline.trim())) throw usage('baseline must be the path of a file.');
+  if (opts.updateBaseline === true && opts.write === false) throw usage('updateBaseline writes a file, so it cannot be combined with write: false.');
 
   return {
     url: url.trim(),
@@ -101,6 +118,9 @@ export function normalizeOptions(opts) {
     root: opts.root ?? undefined,
     areas,
     ignore,
+    failOn,
+    baseline,
+    updateBaseline: opts.updateBaseline === true,
     allowOrigins,
     timestamp: opts.timestamp === undefined || opts.timestamp === null ? null : normalizeTimestamp(opts.timestamp),
     write: opts.write !== false,
@@ -123,7 +143,9 @@ The static pass parses HTML, CSS and JS and never runs page code.
 
 Options:
   --dynamic                 also load the page in Chromium (Pixel 7, 4x CPU) to
-                            estimate INP, probe bfcache, dialogs and tap targets
+                            estimate INP, probe bfcache, dialogs, tap targets,
+                            keyboard focus and reduced motion, and check
+                            reflow at 320px and text spacing
   --brand <path>            brand.json with motion, surfaces and targets budgets
                             (default: ./.atelier/brand.json when it exists)
   --no-brand                do not load ./.atelier/brand.json
@@ -132,17 +154,24 @@ Options:
   --area <name>             transitions, inp, panels or mobile; repeatable or
                             comma separated (default: all four)
   --ignore <rule-id>        skip a rule, short or full id; repeatable
+  --fail-on <level>         exit 1 on a finding this serious or worse: critical,
+                            serious, moderate, minor or none (default: serious)
+  --baseline <file>         leave out the known findings this file lists, so
+                            that only new ones count
+  --update-baseline         write the findings of this run to the --baseline file
+                            (default: ${DEFAULT_BASELINE}) and exit 0
   --allow-origin <origin>   also fetch subresources from this origin; repeatable
                             (under --dynamic, a local page may reach only
                             these origins besides the loopback server)
-  --timeout <ms>            per-request network timeout (default 10000)
+  --timeout <ms>            per-request network timeout (default 10000); all
+                            requests together get 30 s, or 3x this if longer
   --max-bytes <n>           per-resource size cap in bytes (default 2097152)
   --timestamp <iso>         fixed report timestamp, for reproducible output
   --out <dir>               same as the outDir argument
   -h, --help                show this help
 
 Exit codes: 0 no critical or serious findings, 1 critical or serious
-findings, 2 usage error or the audit could not run.`;
+findings (by default; see --fail-on), 2 usage error or the audit could not run.`;
 
 /**
  * Parse CLI arguments.
@@ -165,6 +194,9 @@ export function parseCliArgs(argv, { cwd = process.cwd() } = {}) {
         root: { type: 'string' },
         area: { type: 'string', multiple: true },
         ignore: { type: 'string', multiple: true },
+        'fail-on': { type: 'string' },
+        baseline: { type: 'string' },
+        'update-baseline': { type: 'boolean' },
         'allow-origin': { type: 'string', multiple: true },
         timeout: { type: 'string' },
         'max-bytes': { type: 'string' },
@@ -205,6 +237,9 @@ export function parseCliArgs(argv, { cwd = process.cwd() } = {}) {
       root: values.root,
       areas,
       ignore: values.ignore ?? [],
+      failOn: values['fail-on'],
+      baseline: values.baseline,
+      updateBaseline: values['update-baseline'],
       allowOrigins: values['allow-origin'] ?? [],
       timestamp: values.timestamp,
       limits,

@@ -105,5 +105,5 @@ None.
 ## Coverage
 
 - Resources: 1 document, 1 stylesheet, 2 scripts, 2 speculation rules blocks parsed; skipped: none; failed: none
-- Rules: 11 total; 9 failed, 0 incomplete, 0 passed, 1 not applicable, 1 skipped (dynamic only), 0 ignored, 0 errors
+- Rules: 12 total; 9 failed, 0 incomplete, 0 passed, 1 not applicable, 2 skipped (dynamic only), 0 ignored, 0 errors
 - Suppressed instances: 1

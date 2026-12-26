@@ -1,18 +1,18 @@
 /**
  * brand-asset-pipeline: one SVG mark in, a PNG asset pack out (favicons, app
- * icons, social covers, Steam capsules).
+ * icons, social covers, store art).
  *
  * Everything is rendered in memory first and written only after every input
  * has been validated and every image has rendered, so a bad argument or a
  * broken mark never leaves a half-written output directory.
  */
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { isMain } from '../../lib/cli.mjs';
-import { decodeText, isNetworkPath, resolveBrandPath } from '../../lib/io.mjs';
+import { decodeText, isNetworkPath, resolveBrandPath, resolveOutPath, writeFileAtomic } from '../../lib/io.mjs';
 import { PreflightError, formatError } from '../../lib/preflight.mjs';
 
 // ---------------------------------------------------------------------------
@@ -26,7 +26,14 @@ const deepFreeze = (obj) => {
 
 /**
  * Asset specs per target. Square icons have `size`; banners have `w` and `h`.
- * `opaque: true` icons are flattened onto the background color.
+ * `opaque: true` files are flattened onto the background color, whose own alpha
+ * is ignored, and have no alpha channel. `alphaChannel: true` gives such a file
+ * a fully opaque one.
+ *
+ * The itch, apple and google sizes were checked on 2026-12-24 against
+ *   https://itch.io/docs/creators/getting-started
+ *   https://developer.apple.com/design/human-interface-guidelines/app-icons
+ *   https://support.google.com/googleplay/android-developer/answer/9866151
  */
 export const PRESETS = deepFreeze({
   favicons: [
@@ -52,12 +59,24 @@ export const PRESETS = deepFreeze({
     { name: 'steam-capsule-main.png', w: 616, h: 353 },
     { name: 'steam-capsule-small.png', w: 231, h: 87 },
   ],
+  itch: [{ name: 'itch-cover.png', w: 630, h: 500 }],
+  apple: [
+    // App Store Connect refuses an icon that has an alpha channel (ITMS-90717).
+    { name: 'app-store-icon.png', size: 1024, opaque: true },
+  ],
+  google: [
+    // Google Play asks for a "32-bit PNG (with alpha)" icon and a "24-bit PNG (no alpha)" graphic.
+    { name: 'google-play-icon.png', size: 512, opaque: true, alphaChannel: true },
+    { name: 'google-play-feature-graphic.png', w: 1024, h: 500, opaque: true },
+  ],
 });
 
 const DEFAULT_TARGETS = Object.freeze(['favicons', 'app-icons', 'social']);
+/** Presets that brand.deploy.stores adds, in the order of its enum in brand.schema.json. */
+const STORE_TARGETS = Object.freeze(['steam', 'itch', 'apple', 'google']);
 const DEFAULT_BACKGROUND = '#110f1b';
 const TRANSPARENT = { r: 0, g: 0, b: 0, alpha: 0 };
-/** Share of the icon edge the mark fills on the opaque apple-touch-icon. */
+/** Share of the icon edge the mark fills on an opaque icon. */
 const OPAQUE_ICON_MARK_RATIO = 0.8;
 /** Share of the banner's short edge the mark fills. */
 const BANNER_MARK_RATIO = 0.5;
@@ -149,10 +168,11 @@ async function loadBrandFile(projectRoot) {
   return await loadBrand(projectRoot);
 }
 
-/** Default targets, plus `steam` when brand.deploy.stores lists it. */
+/** Default targets, plus the preset of each store that brand.deploy.stores lists. */
 function brandTargets(brand) {
   const stores = own(own(brand, 'deploy'), 'stores');
-  return Array.isArray(stores) && stores.includes('steam') ? [...DEFAULT_TARGETS, 'steam'] : [...DEFAULT_TARGETS];
+  const listed = Array.isArray(stores) ? STORE_TARGETS.filter((store) => stores.includes(store)) : [];
+  return [...DEFAULT_TARGETS, ...listed];
 }
 
 function brandBackground(brand) {
@@ -498,26 +518,32 @@ async function makeSquareIcon(sharp, mark, size) {
   return renderMark(sharp, mark, size, size);
 }
 
-/** Mark centred at 80% on an opaque background, with no alpha channel. */
-async function makeOpaqueIcon(sharp, mark, size, bg) {
-  const inner = Math.round(size * OPAQUE_ICON_MARK_RATIO);
-  const markBuf = await renderMark(sharp, mark, inner, inner);
-  const solid = { r: bg.r, g: bg.g, b: bg.b };
-  const composed = await sharp({ create: { width: size, height: size, channels: 4, background: { ...solid, alpha: 1 } } })
+/**
+ * A markSize px square mark centred on a w x h canvas of the background color.
+ * `opaque` and `alphaChannel` work as in PRESETS.
+ */
+async function placeMark(sharp, mark, markSize, { w, h, opaque, alphaChannel }, bg) {
+  const markBuf = await renderMark(sharp, mark, markSize, markSize);
+  const background = opaque ? { ...bg, alpha: 1 } : bg;
+  const composed = await sharp({ create: { width: w, height: h, channels: 4, background } })
     .composite([{ input: markBuf, gravity: 'centre' }])
     .png()
     .toBuffer();
-  return sharp(composed).flatten({ background: solid }).png().toBuffer();
+  if (!opaque) return composed;
+  const flat = sharp(composed).flatten({ background });
+  return (alphaChannel ? flat.ensureAlpha() : flat).png().toBuffer();
+}
+
+/** Mark centred at 80% on an opaque background. */
+async function makeOpaqueIcon(sharp, mark, spec, bg) {
+  const markSize = Math.round(spec.size * OPAQUE_ICON_MARK_RATIO);
+  return placeMark(sharp, mark, markSize, { ...spec, w: spec.size, h: spec.size }, bg);
 }
 
 /** Mark centred at 50% of the short edge on the background color. */
-async function makeBanner(sharp, mark, w, h, bg) {
-  const markSize = Math.round(Math.min(w, h) * BANNER_MARK_RATIO);
-  const markBuf = await renderMark(sharp, mark, markSize, markSize);
-  return sharp({ create: { width: w, height: h, channels: 4, background: bg } })
-    .composite([{ input: markBuf, gravity: 'centre' }])
-    .png()
-    .toBuffer();
+async function makeBanner(sharp, mark, spec, bg) {
+  const markSize = Math.round(Math.min(spec.w, spec.h) * BANNER_MARK_RATIO);
+  return placeMark(sharp, mark, markSize, spec, bg);
 }
 
 // ---------------------------------------------------------------------------
@@ -529,7 +555,7 @@ async function makeBanner(sharp, mark, w, h, bg) {
  *
  * Brand defaults: pass `brand` (as returned by loadBrand) or `projectRoot`
  * (reads <projectRoot>/.atelier/brand.json). Then `targets` defaults to
- * favicons, app-icons and social plus steam when deploy.stores lists steam,
+ * favicons, app-icons and social plus each store that deploy.stores lists,
  * `backgroundColor` defaults to palette.bg, and `markSvg` defaults to
  * logos.mark resolved against projectRoot (or the working directory). That
  * logos.mark must be a relative path inside the root; pass `markSvg` to use a
@@ -567,6 +593,9 @@ export async function generateAssets({ markSvg, outDir, targets, backgroundColor
     throw new TypeError('markSvg is required: the path to the SVG mark (or set logos.mark in brand.json).');
   }
 
+  // Before the images are made, so that a refusal leaves no partial set.
+  for (const target of selected) for (const spec of PRESETS[target]) resolveOutPath(join(outDir, spec.name));
+
   const sharp = await loadSharp();
   const mark = await loadMark(sharp, markPath);
   await assertVisible(sharp, mark);
@@ -575,15 +604,14 @@ export async function generateAssets({ markSvg, outDir, targets, backgroundColor
   for (const target of selected) {
     for (const spec of PRESETS[target]) {
       let buf;
-      if (spec.size === undefined) buf = await makeBanner(sharp, mark, spec.w, spec.h, bg);
-      else if (spec.opaque) buf = await makeOpaqueIcon(sharp, mark, spec.size, bg);
+      if (spec.size === undefined) buf = await makeBanner(sharp, mark, spec, bg);
+      else if (spec.opaque) buf = await makeOpaqueIcon(sharp, mark, spec, bg);
       else buf = await makeSquareIcon(sharp, mark, spec.size);
       outputs.push({ path: join(outDir, spec.name), buf });
     }
   }
 
-  mkdirSync(outDir, { recursive: true });
-  for (const { path, buf } of outputs) writeFileSync(path, buf);
+  for (const { path, buf } of outputs) writeFileAtomic(path, buf);
   return { files: outputs.map((o) => o.path), targets: selected, backgroundColor: bgString };
 }
 
@@ -593,15 +621,18 @@ export async function generateAssets({ markSvg, outDir, targets, backgroundColor
 
 const USAGE = `Usage: atelier assets [<mark.svg>] --out <dir> [options]
 
-Render one SVG mark into PNG favicons, app icons, social covers and Steam capsules.
+Render one SVG mark into PNG favicons, app icons, social covers and store art
+(Steam, itch.io, App Store, Google Play).
 
 Options:
   -o, --out <dir>        Output directory (required). Created if missing.
-  -t, --targets <list>   Comma-separated presets: ${Object.keys(PRESETS).join(', ')}.
-                         Default: favicons,app-icons,social, plus steam when
-                         brand.json deploy.stores lists steam.
-      --bg <hex>         Background of the banners and apple-touch-icon:
-                         #rgb, #rgba, #rrggbb or #rrggbbaa (the # is optional).
+  -t, --targets <list>   Comma-separated presets:
+                         ${Object.keys(PRESETS).join(', ')}.
+                         Default: favicons,app-icons,social, plus each store
+                         that brand.json deploy.stores lists.
+      --bg <hex>         Background of the banners, the store icons and
+                         apple-touch-icon: #rgb, #rgba, #rrggbb or #rrggbbaa
+                         (the # is optional).
                          Default: brand.json palette.bg, else ${DEFAULT_BACKGROUND}.
       --root <dir>       Project root. Reads <dir>/.atelier/brand.json for the
                          defaults above; its logos.mark (a relative path
@@ -686,9 +717,10 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
     if (values.json) {
       stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     } else {
+      const count = result.files.length;
       const lines = result.files.map((f) => `  ${basename(f)}`).join('\n');
       stdout.write(
-        `Wrote ${result.files.length} files to ${outDir} (targets: ${result.targets.join(', ')}; background ${result.backgroundColor})\n${lines}\n`,
+        `Wrote ${count} file${count === 1 ? '' : 's'} to ${outDir} (targets: ${result.targets.join(', ')}; background ${result.backgroundColor})\n${lines}\n`,
       );
     }
     return 0;

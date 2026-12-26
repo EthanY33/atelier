@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keyboard probe fixture</title>
+<style>
+  body { margin: 0; }
+  .screen { height: 780px; }
+  .links { display: flex; gap: 16px; height: 40px; }
+  .flat:focus { outline: none; }
+  .cookies { position: fixed; left: 0; right: 0; bottom: 0; height: 80px; background: #fff; }
+</style>
+</head>
+<body>
+<div class="screen">
+  <button class="flat" id="save">Save</button> <button id="print">Print</button>
+  <p data-atelier-ignore="no-visible-focus-indicator"><button class="flat" id="undo">Undo</button></p>
+</div>
+<div class="links">
+  <a id="terms" href="#terms">Terms</a>
+  <a id="imprint" href="#imprint" data-atelier-ignore>Imprint</a>
+</div>
+<div class="screen"></div>
+<div class="cookies" id="cookies">We use cookies. <button id="accept">Accept</button></div>
+</body>
+</html>

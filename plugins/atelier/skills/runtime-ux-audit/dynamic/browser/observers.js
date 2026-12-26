@@ -8,6 +8,7 @@
  *     pageshow: e.persisted of every pageshow event (a bfcache restore pushes true)
  *
  *   window.__atelierCssPath(el): the same selector core's HtmlModel.cssPath builds
+ *   window.__atelierIgnores(el): the data-atelier-ignore values on el and around it
  *
  * It must never add unload, beforeunload or pagehide listeners: they would
  * change the back/forward cache result the audit measures.
@@ -19,6 +20,7 @@
   const MAX_EVENTS = 5000;
   const MAX_LOAF = 2000;
   const MAX_SCRIPTS = 50;
+  const MAX_IGNORES = 20;
 
   // Captured before page code runs, so later monkey-patching cannot skew them.
   const docQsa = Document.prototype.querySelectorAll;
@@ -81,9 +83,23 @@
     return segs.join(' > ');
   };
 
-  const safePath = (node) => {
+  // Read where a probe finds the element, as nothing can look it up later: the
+  // page may have changed its classes or moved it. Out of open shadow trees too.
+  const ignoresOf = (el) => {
+    const found = [];
+    let cur = el;
+    for (let guard = 0; cur && found.length < MAX_IGNORES && guard < 1000; guard++) {
+      const ids = getAttr.call(cur, 'data-atelier-ignore');
+      if (ids !== null) found.push(ids);
+      cur = cur.parentElement || (cur.parentNode && cur.parentNode.host);
+    }
+    return found;
+  };
+
+  // For the target of an event, which can be gone by now.
+  const safely = (read, node) => {
     try {
-      return node && node.nodeType === 1 ? cssPath(node) : null;
+      return node && node.nodeType === 1 ? read(node) : null;
     } catch (e) {
       return null;
     }
@@ -91,6 +107,7 @@
 
   hidden('__atelierUx', state);
   hidden('__atelierCssPath', cssPath);
+  hidden('__atelierIgnores', ignoresOf);
 
   try {
     new PerformanceObserver((list) => {
@@ -99,7 +116,8 @@
         state.events.push({
           interactionId: e.interactionId,
           name: e.name,
-          target: safePath(e.target),
+          target: safely(cssPath, e.target),
+          ignore: safely(ignoresOf, e.target),
           startTime: e.startTime,
           duration: e.duration,
           processingStart: e.processingStart,

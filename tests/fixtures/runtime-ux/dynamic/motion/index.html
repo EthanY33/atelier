@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reduced-motion probe fixture</title>
+<style>
+  body { margin: 0; }
+  .screen { height: 900px; }
+  .float { animation: float 3s ease-in-out infinite alternate; }
+  .spinner { width: 32px; height: 32px; animation: turn 1s linear infinite; }
+  .reveal { opacity: 0; transform: translateY(40px); transition: opacity 600ms, transform 600ms; }
+  .reveal.shown { opacity: 1; transform: none; }
+  @keyframes float { to { transform: translateY(-20px); } }
+  @keyframes turn { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) {
+    .calm { animation: none; transform: none; }
+  }
+</style>
+</head>
+<body>
+<div class="screen">
+  <h1 class="float" id="hero">Shop</h1>
+  <p class="float" id="logo" data-atelier-ignore="motion-persists-under-reduced-motion">Logo</p>
+  <p class="float calm" id="tagline">Everything for the trail</p>
+  <div class="spinner" id="loading"></div>
+</div>
+<p class="reveal" id="offer">Free shipping this week</p>
+<p class="reveal calm" id="terms">Terms apply</p>
+<script>
+  const observer = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) if (isIntersecting) target.classList.add('shown');
+  });
+  for (const el of document.querySelectorAll('.reveal')) observer.observe(el);
+</script>
+</body>
+</html>

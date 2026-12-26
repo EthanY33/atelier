@@ -1,0 +1,24 @@
+{
+  "engine": { "name": "chromium", "version": "153.0.7000.0", "headless": "new" },
+  "profile": { "device": "Pixel 7", "viewport": { "width": 412, "height": 839 }, "deviceScaleFactor": 2.625, "cpuThrottle": 4 },
+  "navigation": { "status": 200, "finalUrl": "index.html" },
+  "rendered": null,
+  "sweep": null,
+  "interactions": null,
+  "dialogs": null,
+  "bfcache": null,
+  "keyboard": {
+    "stops": 9,
+    "obscured": [
+      { "selector": "#pricing", "tag": "a", "text": "Pricing", "coveredBy": "#site-header", "opaque": true },
+      { "selector": "body > footer > a", "tag": "a", "text": "Terms", "coveredBy": "body > div.cookies", "opaque": false },
+      { "selector": "#archive", "tag": "a", "text": "Archive", "coveredBy": "#site-header", "opaque": true, "ignore": ["focus-obscured-by-fixed-element"] }
+    ],
+    "noIndicator": [
+      { "selector": "#subscribe", "tag": "button", "text": "Subscribe", "seen": true },
+      { "selector": "body > main > button.dots", "tag": "button", "text": "", "seen": true },
+      { "selector": "body > nav.drawer > a", "tag": "a", "text": "Home", "seen": false }
+    ]
+  },
+  "errors": []
+}

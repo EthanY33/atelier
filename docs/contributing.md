@@ -26,7 +26,7 @@ The repository holds two npm projects. The root one has Vitest and the repo scri
 | `npm run test:watch` | Vitest in watch mode |
 | `npm run test:coverage` | The suite with the coverage gate, as CI runs it |
 | `npm run lint:schemas` | Manifests parse, schemas compile, the example brand.json validates |
-| `npm run check:versions` | Version strings, README badge, CHANGELOG section and mirrored pins agree |
+| `npm run check:versions` | Version strings, README badge, CHANGELOG section and mirrored pins agree, and every third-party GitHub Action is pinned to a commit |
 | `npm run smoke:plugin` | Install the plugin the way Claude Code does, then run every skill from the copy |
 | `npm run demo` | `atelier demo` into `./.atelier-demo` |
 | `npm run demo:trailer` | Re-render the trailer (`demos/atelier-trailer.mp4`, with sound) and the README clip (`demos/overview.mp4`, `demos/overview.webp`); needs ffmpeg |
@@ -72,7 +72,7 @@ plugins/atelier/skills/<name>/
 
 - `index.mjs` exports the API and `runCli(argv, io)`, which returns the exit code and never calls `process.exit`. Take `stdout` and `stderr` as injectable objects so tests run in-process.
 - Parse arguments with `node:util` `parseArgs` in strict mode. `-h` and `--help` print usage to stdout and return 0.
-- A usage error prints the message and the usage to stderr and returns 2. A runtime failure prints `formatError(err)` to stderr and returns 2. Audits return 1 for critical or serious findings and 0 otherwise.
+- A usage error prints the message and the usage to stderr and returns 2. A runtime failure prints `formatError(err)` to stderr and returns 2. Audits return 1 for critical or serious findings by default and 0 otherwise; `passes()` in `lib/gate.mjs` decides, so `--fail-on` means the same in all of them.
 - Start the CLI only when the file is run as a script: `isMain(import.meta.url)` plus the `process.execArgv` guard for `-e` and `-p` that every skill has. Importing the module, including from `node -e`, must never run it.
 - Add the alias to `ALIASES` in `plugins/atelier/bin/atelier`.
 
@@ -83,10 +83,11 @@ plugins/atelier/skills/<name>/
 - `launchChromium()` from `preflight.mjs` instead of `chromium.launch()`: a missing browser becomes a `PreflightError` with the exact install command.
 - `findOnPath()` or `ensureFfmpeg()` to resolve a binary, then `spawn(path, args, { shell: false })`. Never use a shell.
 - `readJsonFile()` and `readTextFile()` from `io.mjs` for user files, so Windows byte order marks and UTF-16 work and errors name the file.
+- Check every output with `resolveOutPath()` before starting a batch. Use `writeFileAtomic()` or `copyFileAtomic()` from `io.mjs` to replace individual files. For sharp, encode to a buffer first.
 - `formatError()` for CLI error output, and `PreflightError` with a `code` and `fix` for a missing prerequisite. Load heavy dependencies lazily so `--help` works on a broken install.
 - brand-memory's `loadBrand()` to read brand.json. Never parse it yourself and never write it.
 
-Also: write only inside the output path you were given; escape brand and page values for the context they land in (HTML text and attributes, CSS, JavaScript string literals through `JSON.stringify`, Markdown); make no network requests beyond the page the user asked for; add no telemetry.
+Also: write only inside the output path you were given (an audit's `--update-baseline` is the one exception); escape brand and page values for the context they land in (HTML text and attributes, CSS, JavaScript string literals through `JSON.stringify`, Markdown); make no network requests beyond the page the user asked for; add no telemetry.
 
 ### Checklist
 
@@ -104,9 +105,10 @@ Rules live in `plugins/atelier/skills/runtime-ux-audit/rules/<area>/`, one expor
 |---|---|
 | `id` | `atelier/runtime-ux/<kebab-name>`; never reuse an old id |
 | `area` | `transitions`, `inp`, `panels` or `mobile` |
-| `severity` | `critical`, `serious`, `moderate` or `minor`. Only the first two fail the audit, so keep heuristic rules at moderate or below. |
+| `severity` | `critical`, `serious`, `moderate` or `minor`. Only the first two fail the audit by default, so keep heuristic rules at moderate or below. |
 | `confidence` | `high`, `medium` or `low` |
-| `methods` | Non-empty array of `html`, `css`, `js`, `dom`, `trace`, `headers` |
+| `methods` | Non-empty array of `html`, `css`, `js`, `dom`, `trace`, `headers`. Name `css` when the rule reads stylesheets: while one cannot be read, the [baseline](api.md#audit-baseline) then does not call its findings fixed. |
+| `needsAllScripts` | `true` when a finding depends on more scripts than the one it names, for example a library in one file and its use in another; otherwise leave it out. While a script cannot be read, the baseline then does not call the findings of the rule fixed. |
 | `phase` | `static`, or `dynamic` for rules that need `--dynamic` facts |
 | `requires` | `['http']` for rules that only apply to http(s) inputs; otherwise leave it out |
 | `description` | One sentence, ASCII, under 200 characters |
@@ -143,7 +145,14 @@ A new rule can fail pages that passed before, so note it in the CHANGELOG under 
   ```
 
   After a Playwright upgrade, run `npm run setup:browsers` for the matching Chromium. Then run `npm test`, `npm run check:versions` and `npm run smoke:plugin`, and commit both files.
-- `.github/workflows/audit.yml` runs `npm audit` on the plugin's dependencies every Monday (and on demand) and reports outdated pins. It only reports.
+- `.github/workflows/audit.yml` runs `npm audit` on both package trees every Monday (and on demand). It fails on a moderate or worse advisory in the plugin's runtime dependencies, and on a high or critical one in the root dev dependencies. It also lists outdated pins, which does not fail it. A failed audit on the commit you tag stops the release workflow too, so bump the pin; do not lower the level.
+- Third-party actions in `.github/workflows/` and `action.yml` are pinned to a full commit, because a tag can be moved to other code. A comment names the release: `uses: actions/checkout@<40-character commit> # vX.Y.Z`. `npm run check:versions` fails on anything else. A pinned action gets no fixes until you bump it. To do that, find the commit of the new release:
+
+  ```bash
+  git ls-remote --tags https://github.com/actions/checkout "v7*"
+  ```
+
+  If a tag is listed twice, take the line that ends in `^{}`: that is the commit, the other is the tag object. Change the commit and the comment on every line that uses the action, then run `npm run check:versions`.
 - There is no Dependabot, so every commit has a human author.
 
 ## Commits and pull requests

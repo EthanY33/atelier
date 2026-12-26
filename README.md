@@ -61,11 +61,11 @@ After that you just ask. *"Make social cards for every post in /blog."* *"Audit 
 | Skill | Ask Claude | Or run | Writes |
 |---|---|---|---|
 | **brand-memory** | "set up our brand" | `atelier brand` | `.atelier/brand.json`, schema-validated on every load and save |
-| **design-token-sync** | "sync the brand into Tailwind" | `atelier tokens` | `tokens.css`, `tailwind.config.js`, `tokens.d.ts`, Figma variables |
+| **design-token-sync** | "sync the brand into Tailwind" | `atelier tokens` | `tokens.css`, `tailwind.config.js` or a Tailwind 4 `@theme` file, `tokens.d.ts`, Figma variables |
 | **og-card-generator** | "social cards for every blog post" | `atelier og` | 1200x630 PNG per page |
-| **brand-asset-pipeline** | "favicons and app icons from mark.svg" | `atelier assets` | favicons, app icons, social covers, Steam capsules |
+| **brand-asset-pipeline** | "favicons and app icons from mark.svg" | `atelier assets` | favicons, app icons, social covers, art for Steam, itch.io, the App Store and Google Play |
 | **responsive-image-pipeline** | "make the hero images responsive" | `atelier images` | AVIF + WebP at 480 to 1920px, LQIP, a `<picture>` snippet |
-| **html-to-video** | "record the landing page as a 10 second clip" | `atelier video` | MP4 (H.264) or WebM (VP9), optional audio track |
+| **html-to-video** | "record the landing page as a 10 second clip" | `atelier video` | MP4 (H.264), WebM (VP9), animated GIF or WebP; optional audio track in MP4 and WebM |
 | **accessibility-design-audit** | "check this page against WCAG AA" | `atelier a11y` | `a11y-report.md` + raw axe JSON, CI exit code |
 | **runtime-ux-audit** | "audit the pricing page for mobile problems" | `atelier ux` | `ux-report.md` + `ux-raw.json`, CI exit code |
 
@@ -110,34 +110,35 @@ The `$schema` line gives you autocomplete and validation in VS Code and other JS
   <img alt="runtime-ux-audit pipeline: target, collect, parse, rules in four areas, report. An opt-in dynamic pass in Chromium adds computed-style, INP, long-animation-frame and bfcache checks." src="docs/assets/runtime-ux-dark.webp" width="100%">
 </picture>
 
-Accessibility audits tell you whether a page is *correct*. `runtime-ux-audit` tells you whether it *feels* right: how it transitions, how fast it answers input, how its dialogs and popovers behave, and how it holds up on a phone. 65 rules across four areas, each with a detection written down in the [spec](docs/specs/runtime-ux-audit.md) and a fixture that must trigger it and one that must not.
+Accessibility audits tell you whether a page is *correct*. `runtime-ux-audit` tells you whether it *feels* right: how it transitions, how fast it answers input, how its dialogs and popovers behave, and how it holds up on a phone. 70 rules across four areas, each with a detection written down in the [spec](docs/specs/runtime-ux-audit.md) and a fixture that must trigger it and one that must not.
 
 | Area | Catches, for example |
 |---|---|
-| **transitions** | `unload` handlers that evict the page from the back/forward cache, view transitions without a reduced-motion guard |
+| **transitions** | `unload` handlers that evict the page from the back/forward cache, view transitions without a reduced-motion guard, animations that keep moving with reduced motion on |
 | **inp** | non-passive scroll and touch listeners, `setTimeout(fn, 0)` used as a yield, forced layout inside click handlers |
-| **panels** | `z-index: 9999` layers, `<div role="dialog">` where `<dialog>` would do, `backdrop-filter` over a playing video |
-| **mobile** | `100vh` without a `dvh` fallback, safe-area insets without `viewport-fit=cover`, tap targets under 24px |
+| **panels** | `z-index: 9999` layers, `<div role="dialog">` where `<dialog>` would do, `backdrop-filter` over a playing video, controls that a sticky header hides while they have focus |
+| **mobile** | `100vh` without a `dvh` fallback, safe-area insets without `viewport-fit=cover`, tap targets under 24px, pages that scroll sideways at 320px |
 
-The static pass parses HTML, CSS and JS without executing anything and finishes in seconds, so it belongs on every pull request. Add `--dynamic` to load the page in Chromium as a Pixel 7 with a 4x CPU throttle, script interactions, estimate INP from the Event Timing API, and probe the back/forward cache. Budgets come from `targets`, `motion` and `surfaces` in your brand file, with Core Web Vitals and WCAG 2.2 defaults.
+The static pass parses HTML, CSS and JS without executing anything and finishes in seconds, so it belongs on every pull request. Add `--dynamic` to load the page in Chromium as a Pixel 7 with a 4x CPU throttle, script interactions, estimate INP from the Event Timing API, probe the back/forward cache, check the layout at 320px wide and with the WCAG text spacing, press Tab through the page to see where keyboard focus lands, and look for what still moves with reduced motion on. Budgets come from `targets`, `motion` and `surfaces` in your brand file, with Core Web Vitals and WCAG 2.2 defaults.
 
 ## Use it in CI
 
-Both audits exit `1` on critical or serious findings, `0` when clean, and `2` when they could not run. The repo doubles as a GitHub Action:
+By default both audits exit `1` on critical or serious findings and `0` otherwise. They exit `2` when they could not run. The repo doubles as a GitHub Action:
 
 ```yaml
 - uses: actions/checkout@v7
 - run: npm ci && npm run build          # whatever produces your HTML
 - uses: EthanY33/atelier@v1
   with:
-    target: dist/index.html             # a path, file:// URL, or http(s) URL
+    target: dist/index.html             # a path, URL or glob, or a list of them
     audits: a11y,ux                     # default
     dynamic: false                      # true adds the Chromium pass
     brand: .atelier/brand.json          # optional budgets
     root: dist                          # optional; set when pages load ../ assets
+    fail-on: serious                    # default; or critical, moderate, minor, none
 ```
 
-Both reports are appended to the job summary and written to `atelier-reports/`. The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise. Outside GitHub, the same checks run with `atelier a11y <target>` and `atelier ux <target>`.
+Both reports are written to `atelier-reports/` and shown in the job summary under a table of counts. The counts and the exit code are also [outputs](docs/getting-started.md#use-the-github-action) for later steps. With [several pages](docs/getting-started.md#audit-several-pages), such as `target: dist/**/*.html`, each has its own report folder and one summary covers them all. More inputs skip a rule or leave out a part of the page, such as a cookie banner. The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise. Outside GitHub, the same checks run with `atelier a11y <target>` and `atelier ux <target>`.
 
 ## Commands and CLI
 
@@ -162,7 +163,7 @@ atelier was built for and dogfooded on [goneidle.com](https://goneidle.com) befo
 
 - each skill's exported functions and CLI flags documented in [docs/api.md](docs/api.md)
 - the `.atelier/brand.json` schema (1.x only adds optional fields)
-- the `ux-raw.json` format (`schemaVersion: "1.0"`) and audit exit codes
+- the `ux-raw.json` format (`schemaVersion` 1.x) and audit exit codes
 
 ## Requirements
 
@@ -185,7 +186,7 @@ npm run demo                # every skill against bundled fixtures into ./.ateli
 
 CI runs the suite on Ubuntu, macOS and Windows with Node 22 and 24, enforces a 70% coverage gate, validates the plugin with `claude plugin validate`, and repeats a marketplace-style install on every OS. See [CONTRIBUTING](docs/contributing.md) and the [architecture notes](docs/architecture.md).
 
-Planned work for 1.2 to 1.4 is in [ROADMAP.md](ROADMAP.md), with an issue and a plan doc for each item.
+The [roadmap](ROADMAP.md) lists the changes in this release cycle and the proposals saved for later.
 
 ## License
 

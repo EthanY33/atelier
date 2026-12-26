@@ -135,11 +135,35 @@ node "$ATELIER" a11y dist/index.html
 node "$ATELIER" ux dist/index.html
 ```
 
-Run `node "$ATELIER" <alias> --help` for any skill's options, and `node "$ATELIER" --help` for the list. Every command exits `0` on success and `2` when it could not run; the two audits exit `1` on critical or serious findings, so they work as CI gates.
+Run `node "$ATELIER" <alias> --help` for any skill's options, and `node "$ATELIER" --help` for the list. Every command exits `0` on success and `2` when it could not run. The two audits exit `1` on critical or serious findings by default, and `tokens --check` exits `1` when a token file is out of date, so they work as CI gates. For the audits `--fail-on` moves that line, and `--fail-on none` only reports. For a page that already has findings, see [Turn the gate on for an existing site](#turn-the-gate-on-for-an-existing-site).
+
+### Catch stale token files in CI
+
+If you commit the generated token files, this GitHub Actions job fails when brand.json changed and the files were not regenerated. `--check` writes nothing; it lists the stale and missing files:
+
+```yaml
+name: Design tokens
+on: pull_request
+
+jobs:
+  tokens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: |
+          git clone --depth 1 --branch v1.1.1 https://github.com/EthanY33/atelier "$RUNNER_TEMP/atelier"
+          npm ci --prefix "$RUNNER_TEMP/atelier/plugins/atelier"
+          node "$RUNNER_TEMP/atelier/plugins/atelier/bin/atelier" tokens --check --out src/styles/tokens
+```
+
+Pass the same `--out` and `--targets` you generate with, so the check compares the right files. Pin an exact release, and generate with that release too: a newer atelier may render different text, and the check would then fail without a brand change.
 
 ## Use the GitHub Action
 
-The repository is also a GitHub Action that runs both audits and fails the job on critical or serious findings:
+The repository is also a GitHub Action that runs both audits and, by default, fails the job on critical or serious findings:
 
 ```yaml
 name: UX checks
@@ -163,16 +187,111 @@ jobs:
 
 | Input | Default | Meaning |
 |---|---|---|
-| `target` | required | Path to an HTML file (relative to the workspace), `file://` URL, or http(s) URL. For a URL, start your preview server in an earlier step. |
+| `target` | required | Path to an HTML file (relative to the workspace), `file://` URL, or http(s) URL. For a URL, start your preview server in an earlier step. Also a glob or a list, see [below](#audit-several-pages). |
+| `max-targets` | `25` | The most pages `target` may add up to. With more, the job fails before any audit |
 | `audits` | `a11y,ux` | Which audits to run |
-| `dynamic` | `false` | `true` adds runtime-ux-audit's Chromium pass (INP estimate, bfcache, focus, tap targets) |
+| `dynamic` | `false` | `true` adds runtime-ux-audit's Chromium pass (INP estimate, bfcache, focus, tap targets, reflow, text spacing, reduced motion) |
+| `wcag` | the audit's default, `2.1` | WCAG version for the accessibility audit, Level A and AA: `'2.0'`, `'2.1'` or `'2.2'`. Keep the quotes, because YAML reads a bare `2.0` as `2` |
 | `brand` | none | Path to a brand.json whose `targets`, `motion` and `surfaces` set the budgets |
 | `root` | the HTML file's folder | Folder whose files a local page may load. Set it to the build folder when pages load `../` assets, or the audits skip those files. Ignored for http(s) targets |
+| `fail-on` | `serious` | The least serious finding that fails the job: `critical`, `serious`, `moderate`, `minor`, or `none` to only report. An audit that could not run always fails the job |
+| `baseline` | none | Path to a file with the findings the site already has, so that only new ones fail the job. See [below](#turn-the-gate-on-for-an-existing-site) |
+| `a11y-ignore` | none | axe rules to skip, separated by commas or newlines |
+| `a11y-exclude` | none | CSS selectors of what the accessibility audit leaves out, one per line |
+| `ux-ignore` | none | Runtime UX rules to skip, separated by commas or newlines |
 | `out` | `atelier-reports` | Report directory; the `report-dir` output points to it |
+| `annotations` | `true` | Show each failed rule as an error or a warning on the pull request and in the log. Only `false` turns this off |
 
-The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise, installs the plugin's dependencies and Chromium, then writes `<out>/a11y/` and `<out>/ux/` and appends both reports to the job summary. The step fails with the highest exit code of the audits it ran. It is tested on `ubuntu-latest`.
+The action uses the job's Node when it is 22 or newer and installs Node 22 otherwise, installs the plugin's dependencies and Chromium, then writes `<out>/a11y/` and `<out>/ux/`. The job summary starts with a table of the counts and the result of each audit, followed by both reports. A long report is cut there to stay under GitHub's 1 MiB limit, and the summary names the full file. The step fails with the highest exit code of the audits it ran. It is tested on `ubuntu-latest`.
+
+This stricter gate also fails on moderate findings, but skips two rules and leaves out two third-party widgets:
+
+```yaml
+      - uses: EthanY33/atelier@v1
+        with:
+          target: dist/index.html
+          fail-on: moderate
+          a11y-ignore: color-contrast
+          a11y-exclude: |
+            #cookie-banner
+            .chat-widget
+          ux-ignore: no-unload-handler
+```
+
+Rule ids are the headings in the reports. An excluded element is left out with everything inside it, frames and shadow roots included. The top of the accessibility report lists the ignored rules and the excluded selectors. An unknown axe rule or a selector the browser cannot parse ends that audit with exit code 2.
+
+Each annotation is one failed rule with its first element and a help link: an error for a rule that fails the job, which by default is a critical or serious one, and a warning for the others. Minor rules that do not fail the job and findings that need review are only in the reports. GitHub shows at most 10 errors and 10 warnings per step; when there are more, a notice counts the rules left out. When the page is a file in the workspace, annotations name the file, and most runtime UX ones the line too, so GitHub can show them in the diff of a pull request that changes the file. For a built page that is not committed, they are in the run's list of annotations and in the log.
+
+Give the step an `id` to use its outputs in later steps:
+
+| Output | Meaning |
+|---|---|
+| `report-dir` | The report directory |
+| `exit-code` | `0` no finding at the `fail-on` level or worse, `1` at least one, `2` an audit could not run. Empty when the action failed before the audits, for example while installing Chromium. |
+| `a11y-critical` | Critical rules that failed in the accessibility audit |
+| `a11y-serious` | Serious rules that failed in the accessibility audit |
+| `ux-critical` | Critical rules that failed in the runtime UX audit |
+| `ux-serious` | Serious rules that failed in the runtime UX audit |
+| `violations-total` | Failed rules of every severity, over the audits that finished |
+
+The counts are failed rules, not elements, as on the CLI's `Violations:` line, at any `fail-on` level. An audit that finished on no page, because it was not selected or could not run, leaves its counts empty, not `0`. With several pages, a page that could not be audited is missing from the counts, so look for `2` in `exit-code` to find out.
+
+This example reports findings without failing the job, but still fails it when an audit could not run:
+
+```yaml
+      - uses: EthanY33/atelier@v1
+        id: atelier
+        with:
+          target: dist/index.html
+          fail-on: none
+      - if: steps.atelier.outputs.violations-total != '0'
+        run: echo "${{ steps.atelier.outputs.violations-total }} rules failed, see the job summary"
+```
 
 `@v1` follows the newest 1.x release, which may add runtime-ux rules. To keep the gate fixed, pin a release: `EthanY33/atelier@v1.1.1`.
+
+### Audit several pages
+
+`target` also takes a glob, or a list with one page or glob per line (`target: |`). The install runs once for all of them:
+
+```yaml
+      - uses: EthanY33/atelier@v1
+        with:
+          target: dist/**/*.html
+          root: dist
+```
+
+Put quotes around a target that starts with `*`, `[` or `{`, because YAML has its own use for them. A glob finds `.html` and `.htm` files and skips `node_modules`. If it finds nothing, the job fails.
+
+Each page gets a folder named after its path: the reports of `dist/blog/index.html` are in `atelier-reports/dist-blog-index/`. A page that fails or cannot run does not stop the others, and the job fails if any page fails. The table in the job summary has a row for each page and audit, and only the reports with findings follow it. The counts in the outputs are added up over all pages, and the limit of 10 errors and 10 warnings is for all of them together.
+
+`max-targets` keeps a glob that finds more than you expected from running for hours. The pages are audited one after the other, and the accessibility audit starts Chromium for each, so expect a few seconds per page, and more with `dynamic`.
+
+### Turn the gate on for an existing site
+
+A site that already has findings would fail from the first run. Record them in a baseline file, and the gate fails only on new ones.
+
+1. Run both audits on the page, or on each page, with `--update-baseline`. They write what they find to `.atelier/audit-baseline.json` and exit `0`. One file holds both audits and every page of the site.
+
+   ```bash
+   node "$ATELIER" a11y dist/index.html --update-baseline
+   node "$ATELIER" ux dist/index.html --update-baseline
+   ```
+
+2. Commit the file and give it to the action:
+
+   ```yaml
+         - uses: EthanY33/atelier@v1
+           with:
+             target: dist/index.html
+             baseline: .atelier/audit-baseline.json
+   ```
+
+Record the file with the target and the options that the action uses. A local file and the same page on a server have different names in it, and options such as `--dynamic` and `--exclude` change what is found. Review a change to the file like code, because each added entry is a finding that the gate accepts.
+
+The reports list the known findings that are gone under "Fixed since baseline". Run `--update-baseline` again to take them out of the file, or they pass if they come back. A known finding that a run could not look for, for example because its script did not load, counts as not checked and stays in the file.
+
+A known finding is recognized by its page, its rule and its place in the page, so moving it down the page does not make it new. Neither does a new build that only changes the hash in a file name such as `index-BxK3f9aQ.js`. If one is fixed and another of the same rule appears in the same place, the gate passes. [Audit baseline](api.md#audit-baseline) has the details.
 
 ## Next
 

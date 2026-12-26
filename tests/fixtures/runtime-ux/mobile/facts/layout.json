@@ -1,0 +1,31 @@
+{
+  "engine": { "name": "chromium", "version": "153.0.7000.0", "headless": "new" },
+  "profile": { "device": "Pixel 7", "viewport": { "width": 412, "height": 839 }, "deviceScaleFactor": 2.625, "cpuThrottle": 4 },
+  "navigation": { "status": 200, "finalUrl": "index.html" },
+  "rendered": null,
+  "sweep": null,
+  "interactions": null,
+  "dialogs": null,
+  "bfcache": null,
+  "reflow": {
+    "viewport": { "width": 320, "height": 256 },
+    "clientWidth": 320,
+    "scrollWidth": 720,
+    "vertical": false,
+    "clipped": false,
+    "offenders": [
+      { "selector": "#trail-planner", "tag": "div", "widthPx": 704, "pastPx": 400, "text": false, "exempt": false, "ignore": ["reflow-horizontal-scroll-at-320"] },
+      { "selector": "#price-grid", "tag": "div", "widthPx": 600, "pastPx": 296, "text": false, "exempt": false },
+      { "selector": "body > main > h2", "tag": "h2", "widthPx": 351, "pastPx": 47, "text": true, "exempt": false },
+      { "selector": "body > main > table.sizes", "tag": "table", "widthPx": 520, "pastPx": 216, "text": false, "exempt": true }
+    ]
+  },
+  "textSpacing": {
+    "clipped": [
+      { "selector": "body > main > a.cta", "tag": "a", "text": "Add to basket", "cutPx": 24, "shortened": false, "cutBefore": false },
+      { "selector": "body > main > p.name", "tag": "p", "text": "Trailhead 30 litre pack", "cutPx": 31, "shortened": true, "cutBefore": false },
+      { "selector": "body > main > div.slides", "tag": "div", "text": "Free returns", "cutPx": 12, "shortened": false, "cutBefore": true }
+    ]
+  },
+  "errors": []
+}

@@ -11,15 +11,17 @@ import { tokenModule } from './js.mjs';
  *
  * - `ColorName` / `FontName`: unions of the palette and typography keys
  * - `colors` / `fonts`: readonly objects with literal value types
+ * - `DurationName` / `durations`, `EasingName` / `easings` and `RadiusName` /
+ *   `radii`: the same for motion and radius, each only when tokens.js has it
  * - `export declare const <id>` per palette entry, with the same names as
  *   tokens.js (keys that are not identifiers or are reserved words are
  *   renamed, and a JSDoc comment names the original key).
  *
- * @param {object} cfg - Brand config (palette, typography).
+ * @param {object} cfg - Brand config (palette, typography, motion, surfaces).
  * @returns {string} TypeScript declarations file content.
  */
 export function emitDts(cfg) {
-  const { colors, fonts, named } = tokenModule(cfg);
+  const { colors, fonts, groups, named } = tokenModule(cfg);
   const union = (keys) => (keys.length === 0 ? 'never' : keys.map(jsString).join(' | '));
   const objectType = (entries) => (entries.length === 0
     ? ['{};']
@@ -35,8 +37,10 @@ export function emitDts(cfg) {
     '// Types for tokens.js in the same directory.',
     `export type ColorName = ${union(colors.map(([k]) => k))};`,
     `export type FontName = ${union(fonts.map(([k]) => k))};`,
+    ...groups.map((g) => `export type ${g.type} = ${union(g.entries.map(([k]) => k))};`),
     ...declare('colors', colors),
     ...declare('fonts', fonts),
+    ...groups.flatMap((g) => declare(g.name, g.entries)),
   ];
   for (const { key, id, value } of named) {
     if (id !== key) lines.push(`/** colors[${jsString(key).replace(/\*\//g, '*\\/')}] */`);

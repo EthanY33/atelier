@@ -1,6 +1,7 @@
 /*
  * atelier runtime-ux-audit init script, added after observers.js (it uses
- * window.__atelierCssPath from there). It defines, without running them:
+ * window.__atelierCssPath and window.__atelierIgnores from there). It defines,
+ * without running them:
  *
  *   window.__atelierSweep({ maxInteractive }) -> DOM facts at load:
  *     interactive[], interactiveTruncated, repeatedGroups[], viewTransitionNames[]
@@ -9,14 +10,16 @@
  *     page (tap candidates, dialog triggers, open-surface tracking, focus,
  *     the Event Timing and LoAF harvest, and the bfcache state after a back
  *     navigation).
+ *   window.__atelierLabel(el) -> the text of an element, else its name, for keyboard.js
  *
- * Nothing here mutates the page. Both globals are non-enumerable.
+ * Nothing here mutates the page. The globals are non-enumerable.
  */
 (() => {
   'use strict';
   if (Object.prototype.hasOwnProperty.call(window, '__atelierSweep')) return;
 
   const cssPath = window.__atelierCssPath;
+  const ignoresOf = window.__atelierIgnores;
   const gcs = window.getComputedStyle.bind(window);
   const rectOf = Element.prototype.getBoundingClientRect;
   const rectsOf = Element.prototype.getClientRects;
@@ -119,6 +122,8 @@
     return cap(text, 60);
   }
 
+  hidden('__atelierLabel', labelOf);
+
   function docRect(el, sx, sy) {
     const r = rectOf.call(el);
     return { x: r2(r.left + sx), y: r2(r.top + sy), width: r2(r.width), height: r2(r.height) };
@@ -144,6 +149,7 @@
         visible: isVisible(el),
         disabled: isDisabled(el),
         inlineInText: isInlineInText(el),
+        ignore: ignoresOf(el),
       });
     }
     return { interactive: out, interactiveTruncated: truncated };
@@ -182,7 +188,7 @@
         if (!contentVisibility && cvHidden(child)) contentVisibility = true;
         if (shapeOf(child) === signature && rectOf.call(child).top + sy > fold) belowFoldCount++;
       }
-      found.push({ index, entry: { parentSelector: cssPath(el), signature, count, belowFoldCount, contentVisibility } });
+      found.push({ index, entry: { parentSelector: cssPath(el), signature, count, belowFoldCount, contentVisibility, ignore: ignoresOf(el) } });
     }
     // Keep at most 20: groups big enough to matter first, then document order.
     found.sort((a, b) => (b.entry.count >= 20) - (a.entry.count >= 20) || a.index - b.index);
@@ -199,7 +205,7 @@
     }
     const out = [];
     for (const [name, els] of byName) {
-      if (els.length >= 2) out.push({ name, selectors: els.slice(0, 5).map((e) => cssPath(e)) });
+      if (els.length >= 2) out.push({ name, selectors: els.slice(0, 5).map((e) => cssPath(e)), ignore: ignoresOf(els[0]) });
     }
     return out;
   }
@@ -270,7 +276,7 @@
       return out;
     },
 
-    /** Up to max visible, enabled elements that open a dialog or popover. */
+    /** Up to max visible, enabled elements that open a dialog or popover: { trigger, ignore }. */
     dialogTriggers(max) {
       const out = [];
       for (const el of all(document, '[popovertarget], [commandfor], [aria-haspopup], [data-bs-toggle], [aria-controls]')) {
@@ -287,7 +293,7 @@
           });
         }
         if (!ok || submitsForm(el) || isDisabled(el) || !isVisible(el)) continue;
-        out.push(cssPath(el));
+        out.push({ trigger: cssPath(el), ignore: ignoresOf(el) });
       }
       return out;
     },

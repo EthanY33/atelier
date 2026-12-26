@@ -4,16 +4,31 @@ import { takeScreenshot } from '../../plugins/atelier/lib/screenshot.mjs';
 const failed = () => new Error('page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot');
 
 describe('takeScreenshot', () => {
-  it('tries again when Chromium could not take the screenshot', async () => {
-    const png = Buffer.from('png');
-    const screenshot = vi.fn().mockRejectedValueOnce(failed()).mockRejectedValueOnce(failed()).mockResolvedValue(png);
-    expect(await takeScreenshot({ screenshot }, { type: 'png' })).toBe(png);
-    expect(screenshot.mock.calls).toEqual([[{ type: 'png' }], [{ type: 'png' }], [{ type: 'png' }]]);
+  it.each([[0, [0]], [1, [0, 100]], [2, [0, 100, 400]]])('waits only between retries after %i capture failures', async (failures, times) => {
+    vi.useFakeTimers({ now: 0 });
+    try {
+      const png = Buffer.from('png');
+      const attempts = [];
+      const screenshot = vi.fn(async () => {
+        attempts.push(Date.now());
+        if (attempts.length <= failures) throw failed();
+        return png;
+      });
+      const result = takeScreenshot({ screenshot }, { type: 'png' });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(await result).toBe(png);
+      expect(attempts).toEqual(times);
+      expect(screenshot.mock.calls).toEqual(times.map(() => [{ type: 'png' }]));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('gives up after three tries', async () => {
-    const screenshot = vi.fn(() => Promise.reject(failed()));
-    await expect(takeScreenshot({ screenshot })).rejects.toThrow('Unable to capture screenshot');
+    const lastError = failed();
+    const screenshot = vi.fn().mockRejectedValueOnce(failed()).mockRejectedValueOnce(failed()).mockRejectedValue(lastError);
+    await expect(takeScreenshot({ screenshot })).rejects.toBe(lastError);
     expect(screenshot).toHaveBeenCalledTimes(3);
   });
 

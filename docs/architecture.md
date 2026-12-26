@@ -25,6 +25,8 @@ plugins/atelier/                    the plugin: the only directory users receive
   schemas/                          brand.schema.json, ux-audit.schema.json
   examples/                         fixtures for `atelier demo`
   scripts/run-demo.mjs              the demo pipeline
+  scripts/action-targets.mjs        the list of pages the GitHub Action audits
+  scripts/action-report.mjs         the GitHub Action's outputs, job summary and annotations
 tests/                              Vitest suites (not shipped)
 scripts/                            repo tooling: schema lint, version check, install smoke test
 action.yml                          the GitHub Action wrapper around the two audits
@@ -59,8 +61,10 @@ Claude Code installs a marketplace plugin by copying `plugins/atelier/` into `~/
 |---|---|
 | `preflight.mjs` | Find binaries on `PATH` without a shell, launch Chromium with an actionable error when it is missing, resolve `ffmpeg`, format errors for the CLI |
 | `cli.mjs` | `isMain()` that holds through symlinks, Windows junctions and `node -e` |
-| `io.mjs` | Read text and JSON written by Windows tools (UTF-8 BOM, UTF-16) and name the file in every error |
+| `io.mjs` | Read text and JSON with Windows byte order marks, check output paths and replace ordinary files by rename |
 | `doctor.mjs` | The checks behind `atelier doctor` and `/atelier-doctor` |
+| `gate.mjs` | Decide which findings fail an audit, for both audits and the GitHub Action |
+| `baseline.mjs` | Keep the findings a site already has in a file and tell which ones are new, for both audits and the GitHub Action |
 
 ## Exit codes
 
@@ -68,15 +72,15 @@ All CLIs share one convention so they compose in scripts and CI:
 
 | Code | Meaning |
 |---|---|
-| `0` | Success. For audits: no critical or serious findings. |
-| `1` | Audits only: critical or serious findings. |
+| `0` | Success. For audits: no critical or serious findings, by default. |
+| `1` | The command ran and found problems. Audits: critical or serious findings, by default; `--fail-on` changes which ones count, and `--baseline` leaves out the known ones. `atelier brand validate`: schema errors. `atelier tokens --check`: a stale or missing token file. `atelier doctor`: a check failed. |
 | `2` | Could not run: bad arguments, missing input, missing prerequisite, or an internal error. |
 
 ## Security posture
 
 - No process is ever spawned through a shell; binaries are resolved on `PATH` and invoked directly.
 - Values from `brand.json` or page content are escaped for the context they land in: HTML text and attributes, CSS, inline scripts, JavaScript string literals, Markdown.
-- Skills write only inside the output directory they are given; the demo refuses to touch the working directory, its parents, the home directory, or the plugin itself.
+- An output path inside the project must resolve there, even through a symbolic link or Windows junction. The caller can give an explicit destination elsewhere. Each skill checks its planned files before writing, including the baseline for `--update-baseline`. The helpers stage ordinary files beside the destination and replace each by rename. The demo refuses to touch the working directory, its parents, the home directory, or the plugin itself.
 - `runtime-ux-audit`'s static pass never executes page JavaScript and fetches only same-origin subresources, with size and time caps.
 - No telemetry and no network access beyond the pages you ask atelier to audit or record.
 

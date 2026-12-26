@@ -1,12 +1,24 @@
-Epic label: `epic:wcag-coverage`. Tracking issue: [#56](https://github.com/EthanY33/atelier/issues/56). Milestone(s): v1.2, v1.3, v1.4, v2.0. Estimate: 61 h.
-
 # WCAG 2.2 coverage
+
+## Scope of [PR #68](https://github.com/EthanY33/atelier/pull/68)
+
+- [#30](https://github.com/EthanY33/atelier/issues/30) adds [WCAG presets](../api.md#accessibility-design-audit) for 2.0, 2.1 and 2.2. The report lists what needs manual review. The CLI and Action both default to 2.1. Changing that default [#31](https://github.com/EthanY33/atelier/issues/31) would require a major release.
+- [Dynamic audits](../../plugins/atelier/skills/runtime-ux-audit/SKILL.md) add five rules. Fully obscured keyboard focus [#32](https://github.com/EthanY33/atelier/issues/32) and horizontal scrolling at 320 CSS px [#33](https://github.com/EthanY33/atelier/issues/33) are serious and can fail an audit by default. Missing focus indicators [#32](https://github.com/EthanY33/atelier/issues/32), clipped text under increased spacing [#33](https://github.com/EthanY33/atelier/issues/33) and motion that persists with reduced motion enabled [#34](https://github.com/EthanY33/atelier/issues/34) are moderate. The motion check scrolls the page without opening dialogs or activating controls.
+
+## Deferred
+
+There is no keyboard trap rule. The proposed combobox rule [#35](https://github.com/EthanY33/atelier/issues/35) can flag valid behavior. Radix Select deliberately moves focus into the list when it opens. Test at least two widget libraries before reconsidering it. See the [runtime UX spec](../specs/runtime-ux-audit.md).
+
+<details>
+<summary>Original proposal and test plan</summary>
+
+The original tracking issue [#56](https://github.com/EthanY33/atelier/issues/56) is closed. These notes include earlier designs and options that were never implemented. See the [API reference](../api.md) for supported behavior.
 
 ## Goal
 
 Close the gaps between what a clean atelier run implies and what it actually checks: make WCAG 2.2 AA selectable and later the default in the a11y audit, say plainly which criteria no automated tool covers, and add measured dynamic probes for focus, reflow, text spacing, reduced motion and comboboxes that axe does not test.
 
-## Current state
+## Starting point
 
 - `plugins/atelier/skills/accessibility-design-audit/index.mjs` `DEFAULT_TAGS` is `wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`. WCAG 2.2 rules such as `target-size` run only with `--tags wcag22aa` (SKILL.md documents this). docs/api.md lists `DEFAULT_TAGS` as an export with this value.
 - `buildMarkdownReport` reduces `result.incomplete` to a count line and renders only selectors per violation node; the `html` and `failureSummary` that axe returns are dropped.
@@ -60,7 +72,7 @@ Rule count after this epic: 65 + 3 + 2 + 1 + 1 = 72. Each issue updates README.m
 | New dynamic limits `maxKeyboardTabs`, `motionTimeoutMs`, `maxComboboxes` | Additive options with defaults; `normalizeOptions` already rejects unknown keys, so older versions reject the new keys, which is expected for a 1.y feature. |
 | New findings in `--dynamic` runs | The dynamic pass is opt-in. CHANGELOG entries must say that upgrading can surface new findings in dynamic runs. |
 
-## Task breakdown
+## Original estimates
 
 1. [#30](https://github.com/EthanY33/atelier/issues/30), 9 h, v1.2.
 2. [#32](https://github.com/EthanY33/atelier/issues/32), 16 h, v1.3.
@@ -86,3 +98,5 @@ Rule count after this epic: 65 + 3 + 2 + 1 + 1 = 72. Each issue updates README.m
 - Should new serious dynamic rules ship at `minor` for one release so dynamic CI users are not surprised? Proposed: no, ship the documented severity and call it out in the CHANGELOG; the baseline file (epic `ci-gating`) is the adoption path.
 - The keyboard-trap heuristic needs a cycle length threshold; start at 3 elements repeated over 2 full cycles and tune on fixtures.
 - Whether the reflow probe should also run at 256 CSS px height-constrained landscape (1.4.10 vertical scrolling content). Proposed: width only in the first version.
+
+</details>

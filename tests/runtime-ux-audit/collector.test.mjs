@@ -169,6 +169,7 @@ describe('local resource graph', () => {
       ['module', 'dyn.js', 'parsed', null],
     ]);
     expect(c.jsComplete).toBe(false);
+    expect(c.unreadScripts).toEqual(['import("m6.js")']);
     const selectors = c.scripts.map((s) => s.selector);
     expect(selectors).toContain('import("m1.js")');
     expect(selectors).toContain('script:inline(2)');
@@ -214,6 +215,7 @@ describe('local resource graph', () => {
     ]);
     expect(ctx.css.complete).toBe(false);
     expect(ctx.js.complete).toBe(false);
+    expect(ctx.js.unread).toEqual(['script[src="broken.js"]']);
     expect(ctx.css.sheets[0].error).toEqual({ reason: 'Unclosed block', line: 1, column: 1 });
     const bad = await contextFor({ 'index.html': '<link rel="manifest" href="m.json"><link rel="manifest" href="second.json">', 'm.json': '{nope' });
     expect(bad.manifest).toEqual({ displayPath: 'm.json', json: null, error: 'invalid-json' });
@@ -343,6 +345,24 @@ describe('http inputs', () => {
       expect(c.sheets.map((s) => s.displayPath)).toEqual(['/ok.css']);
       expect(c.cssComplete).toBe(false);
     });
+  });
+
+  it('lists what the total time budget cut off as failed, and stops asking for more', async () => {
+    const calls = [];
+    // Answers the document at once and nothing else. Like fetch, it rejects when its signal aborts.
+    const fetchImpl = (url, { signal }) => {
+      calls.push(url);
+      if (url === 'https://slow.test/') return Promise.resolve(new Response('<link rel="stylesheet" href="/a.css"><link rel="stylesheet" href="/b.css">'));
+      return new Promise((resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+    };
+    const c = await collect('https://slow.test/', { fetchImpl, limits: { totalTimeoutMs: 50 } });
+    expect(summary(c.resources)).toEqual([
+      ['document', 'https://slow.test/', 'parsed', null],
+      ['stylesheet', '/a.css', 'failed', 'timeout'],
+      ['stylesheet', '/b.css', 'failed', 'timeout'],
+    ]);
+    expect(c.cssComplete).toBe(false);
+    expect(calls).toEqual(['https://slow.test/', 'https://slow.test/a.css']);
   });
 
   it('uses an injected fetchImpl and a bounded fetch helper', async () => {

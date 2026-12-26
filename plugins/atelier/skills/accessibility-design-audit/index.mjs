@@ -1,24 +1,31 @@
 /**
- * accessibility-design-audit: WCAG 2.1 A and AA audit of a page with axe-core
- * in headless Chromium. Waits for the page to finish loading, runs axe, and
- * writes a markdown report grouped by impact plus the raw axe result.
+ * accessibility-design-audit: WCAG A and AA audit of a page (2.1 by default)
+ * with axe-core in headless Chromium. Waits for the page to finish loading,
+ * runs axe, and writes a markdown report grouped by impact plus the raw axe
+ * result.
  */
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { DEFAULT_BASELINE, baselineLine, baselinedText, fixedSection, openBaseline, withoutPositions } from '../../lib/baseline.mjs';
 import { isMain } from '../../lib/cli.mjs';
+import { DEFAULT_FAIL_ON, FAIL_ON_LEVELS, describeFailOn, passes } from '../../lib/gate.mjs';
+import { resolveOutPath, writeFileAtomic } from '../../lib/io.mjs';
 import { PreflightError, formatError, launchChromium } from '../../lib/preflight.mjs';
 import { localFileScope, restrictLocalFiles } from '../html-to-video/local-files.mjs';
+import { MANUAL_CRITERIA, WCAG_TAGS, wcagVersionOf } from './wcag.mjs';
 
 const require = createRequire(import.meta.url);
 
 /** axe tags run by default: every WCAG 2.0 and 2.1 Level A and AA rule. */
-export const DEFAULT_TAGS = Object.freeze(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']);
+export const DEFAULT_TAGS = WCAG_TAGS['2.1'];
 
 const IMPACTS = ['critical', 'serious', 'moderate', 'minor'];
 const MAX_TARGETS = 5;
+const MAX_REASON_CHARS = 300;
+const MAX_HTML_CHARS = 200;
 const DEFAULTS = Object.freeze({ timeoutMs: 30_000, settleTimeoutMs: 10_000, analyzeTimeoutMs: 60_000 });
 const URL_SCHEMES = new Set(['http:', 'https:', 'file:', 'data:']);
 const SHADOW_JOIN = ' >>> ';
@@ -102,17 +109,17 @@ function resolveFileScope(target, root) {
   }
 }
 
-let knownTags;
-/** Every tag used by an axe rule, or null when axe-core cannot be loaded here. */
-function knownAxeTags() {
-  if (knownTags !== undefined) return knownTags;
+let axeNames;
+/** The tags and the ids of all axe rules, or null when axe-core cannot be loaded here. */
+function knownAxeNames() {
+  if (axeNames !== undefined) return axeNames;
   try {
-    const axe = createRequire(require.resolve('@axe-core/playwright'))('axe-core');
-    knownTags = new Set(axe.getRules().flatMap((r) => r.tags));
+    const rules = createRequire(require.resolve('@axe-core/playwright'))('axe-core').getRules();
+    axeNames = { tags: new Set(rules.flatMap((r) => r.tags)), ids: new Set(rules.map((r) => r.ruleId)) };
   } catch {
-    knownTags = null;
+    axeNames = null;
   }
-  return knownTags;
+  return axeNames;
 }
 
 function normalizeTags(tags) {
@@ -121,7 +128,7 @@ function normalizeTags(tags) {
     .map((t) => String(t).trim())
     .filter(Boolean);
   if (list.length === 0) throw new AuditError('tags must name at least one axe tag', { code: 'INVALID_TAGS' });
-  const known = knownAxeTags();
+  const known = knownAxeNames()?.tags;
   const unknown = known ? list.filter((t) => !known.has(t)) : [];
   if (unknown.length > 0) {
     throw new AuditError(
@@ -130,6 +137,20 @@ function normalizeTags(tags) {
     );
   }
   return [...new Set(list)];
+}
+
+/** The rules to skip. axe itself would refuse an unknown id only after the page is open. */
+function normalizeIgnore(ignore) {
+  const list = [...new Set([ignore ?? []].flat().map((id) => String(id).trim()).filter(Boolean))];
+  const known = knownAxeNames()?.ids;
+  const unknown = known ? list.filter((id) => !known.has(id)) : [];
+  if (unknown.length > 0) {
+    throw new AuditError(
+      `unknown axe rule${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')} (rule ids are the headings in a11y-report.md)`,
+      { code: 'UNKNOWN_RULE' },
+    );
+  }
+  return list;
 }
 
 function positiveMs(value, fallback, name) {
@@ -210,6 +231,31 @@ async function openPage(page, target, { timeoutMs, settleTimeoutMs, waitFor, all
   }
 }
 
+/**
+ * Run axe on the open page, without the rules in `ignore` and the elements that match `exclude`.
+ * With `ancestry`, each element also has its full path, which a baseline needs.
+ */
+async function runAxe(AxeBuilder, page, { tags, ignore, exclude, ancestry }) {
+  const builder = new AxeBuilder({ page });
+  // First, because options() replaces what the other calls set.
+  if (ancestry) builder.options({ ancestry: true });
+  builder.withTags(tags);
+  if (ignore.length > 0) builder.disableRules(ignore);
+  for (const selector of exclude) {
+    const valid = await page.evaluate((s) => {
+      try {
+        document.createDocumentFragment().querySelector(s);
+        return true;
+      } catch {
+        return false;
+      }
+    }, selector);
+    if (!valid) throw new AuditError(`the browser cannot parse the exclude selector ${JSON.stringify(selector)}`, { code: 'INVALID_SELECTOR' });
+    builder.exclude(selector);
+  }
+  return builder.analyze();
+}
+
 // ---------------------------------------------------------------------------
 // Report
 // ---------------------------------------------------------------------------
@@ -271,6 +317,78 @@ export function formatTarget(target) {
   return { selector: parts.join(FRAME_JOIN), where };
 }
 
+/**
+ * What a baseline calls an element: its path without positions, then its own id, or else its first
+ * two classes. Not node.target, which axe picks to fit the whole page, so that one more image
+ * anywhere can change it.
+ */
+function baselineSelector({ ancestry, html }) {
+  // One attribute after the other, so that text inside a value is never taken for one.
+  const attribute = /\s+([^\s=>]+)="([^"]*)"/y;
+  attribute.lastIndex = /^<[^\s>]*/.exec(html)?.[0].length ?? 0;
+  let own = '';
+  for (let m = attribute.exec(html); m; m = attribute.exec(html)) {
+    const [, name, value] = m;
+    if (name === 'id' && value) {
+      own = `#${value}`;
+      break;
+    }
+    if (name === 'class') own = value.split(/\s+/).filter(Boolean).slice(0, 2).map((c) => `.${c}`).join('');
+  }
+  return withoutPositions(formatTarget(ancestry).selector) + own;
+}
+
+/**
+ * The violations that a baseline does not know. One that it knows in part keeps the other elements,
+ * and its impact is worked out again from them.
+ * @param {Array} violations - from an axe run with a baseline, whose elements have their `ancestry`
+ * @param {NonNullable<ReturnType<typeof openBaseline>>} baseline
+ * @returns {Array}
+ */
+export function newViolations(violations, baseline) {
+  return violations.flatMap((v) => {
+    const nodes = v.nodes.filter((n) => !baseline.isKnown(v.id, baselineSelector(n)));
+    if (nodes.length === v.nodes.length) return [v];
+    if (nodes.length === 0) return [];
+    return [{ ...v, nodes, impact: IMPACTS.find((i) => nodes.some((n) => n.impact === i)) ?? null }];
+  });
+}
+
+/** Page text on one line without control characters, at most `max` characters, ending in "..." when cut. */
+function clip(text, max) {
+  const s = String(text).replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim();
+  // The second replace drops half an emoji left by the cut.
+  return s.length > max ? `${s.slice(0, max - 3).replace(/[\ud800-\udbff]$/, '')}...` : s;
+}
+
+/**
+ * axe's failureSummary as one line per group. A group is a fixed header ("Fix
+ * any of the following:") above one indented message per failed check; the
+ * header is only worth printing when there are several messages.
+ */
+function failureReasons(summary) {
+  return String(summary ?? '').split('\n\n').flatMap((group) => {
+    const [header, ...messages] = group.split('\n').map((line) => line.trim()).filter(Boolean);
+    if (messages.length < 2) return messages;
+    return [`${header} ${messages.join('; ')}`];
+  });
+}
+
+/** The first elements of a rule, each with the reasons axe gave and its HTML. */
+function nodeLines(label, nodes) {
+  if (nodes.length === 0) return [];
+  const shown = nodes.length > MAX_TARGETS ? `, first ${MAX_TARGETS} shown` : '';
+  const lines = [`- **${label} (${nodes.length}${shown}):**`];
+  for (const n of nodes.slice(0, MAX_TARGETS)) {
+    const { selector, where } = formatTarget(n.target);
+    lines.push(`  - ${mdCodeSpan(selector)}${where.length ? ` (in ${where.join(', in ')})` : ''}`);
+    const details = failureReasons(n.failureSummary).map((reason) => clip(reason, MAX_REASON_CHARS));
+    if (n.html) details.push(clip(n.html, MAX_HTML_CHARS));
+    lines.push(...details.map((text) => `    - ${mdCodeSpan(text)}`));
+  }
+  return lines;
+}
+
 function helpLink(url) {
   return typeof url === 'string' && /^https:\/\/[^\s<>]+$/.test(url) ? `<${url}>` : mdCodeSpan(url ?? '');
 }
@@ -280,34 +398,41 @@ function capitalize(s) {
 }
 
 /**
- * Render the markdown report.
+ * Render the markdown report. `incomplete` is axe's list of rules it could not
+ * decide; `incompleteCount` alone prints their number without the list.
  * @param {{ url: string, finalUrl?: string, timestamp: string, violations: ReturnType<typeof groupByImpact>,
- *   tags?: string[], axeVersion?: string, incompleteCount?: number }} info
+ *   tags?: string[], axeVersion?: string, incomplete?: Array, incompleteCount?: number,
+ *   failOn?: string, ignore?: string[], exclude?: string[],
+ *   baseline?: { page: string, leftOut: number, notChecked?: number, update?: boolean } }} info
  * @returns {string}
  */
-export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags = DEFAULT_TAGS, axeVersion, incompleteCount = 0 }) {
+export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags = DEFAULT_TAGS, axeVersion, incomplete = [], incompleteCount = incomplete.length, failOn = DEFAULT_FAIL_ON, ignore = [], exclude = [], baseline }) {
   const counts = IMPACTS.map((i) => `${i} ${violations[i].length}`).join(', ');
   const lines = ['# Accessibility audit', '', `- **URL:** ${mdCodeSpan(url)}`];
   if (finalUrl && finalUrl !== url) lines.push(`- **Final URL:** ${mdCodeSpan(finalUrl)}`);
+  lines.push(`- **Timestamp:** ${mdText(timestamp)}`);
+  const version = wcagVersionOf(tags);
+  if (version) lines.push(`- **Standard:** WCAG ${version} A and AA`);
   lines.push(
-    `- **Timestamp:** ${mdText(timestamp)}`,
     `- **Rules:** axe-core ${mdText(axeVersion ?? 'unknown')}, tags ${tags.map(mdCodeSpan).join(', ')}`,
+    '- **Coverage:** axe checks only part of WCAG, so a clean result is not a conformance claim.',
     `- **Total violations:** ${violations.all.length} (${counts})`,
   );
   if (incompleteCount > 0) {
     lines.push(`- **Needs manual review:** ${incompleteCount} rule${incompleteCount === 1 ? '' : 's'} axe could not decide (see "incomplete" in a11y-raw.json)`);
   }
+  if (failOn !== DEFAULT_FAIL_ON) lines.push(`- **Fails on:** ${mdText(describeFailOn(failOn))}`);
+  if (ignore.length > 0) lines.push(`- **Ignored rules:** ${ignore.map(mdCodeSpan).join(', ')}`);
+  if (exclude.length > 0) lines.push(`- **Excluded:** ${exclude.map(mdCodeSpan).join(', ')}`);
+  const baselined = baseline ? baselinedText(baseline) : '';
+  if (baselined) lines.push(`- **Baselined:** ${baselined} (page ${mdCodeSpan(baseline.page)})`);
   lines.push('');
 
-  if (violations.all.length === 0) {
-    lines.push('No violations found.', '');
-    return lines.join('\n');
-  }
-
-  const nested = violations.all.some((v) => (v.nodes ?? []).some((n) => formatTarget(n.target).where.length > 0));
+  const nested = [...violations.all, ...incomplete].some((v) => (v.nodes ?? []).some((n) => formatTarget(n.target).where.length > 0));
   if (nested) {
     lines.push(`Selector notation: \`${SHADOW_JOIN.trim()}\` enters a shadow root, \`${FRAME_JOIN.trim()}\` enters an iframe.`, '');
   }
+  if (violations.all.length === 0) lines.push(baseline && !baseline.update ? 'No new violations found.' : 'No violations found.', '');
 
   const unrated = violations.all.filter((v) => !IMPACTS.includes(v.impact));
   const sections = [...IMPACTS.map((i) => [capitalize(i), violations[i]]), ['Unrated', unrated]];
@@ -315,22 +440,28 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
     if (items.length === 0) continue;
     lines.push(`## ${label} Violations (${items.length})`, '');
     for (const v of items) {
-      const nodes = v.nodes ?? [];
       lines.push(`### ${mdText(v.id)}`, '');
       lines.push(`- **Impact:** ${mdText(v.impact ?? 'unknown')}`);
       if (v.help) lines.push(`- **Rule:** ${mdText(v.help)}`);
       lines.push(`- **Description:** ${mdText(v.description)}`);
-      lines.push(`- **Help URL:** ${helpLink(v.helpUrl)}`);
-      if (nodes.length > 0) {
-        const shown = nodes.length > MAX_TARGETS ? `, first ${MAX_TARGETS} shown` : '';
-        lines.push(`- **Affected elements (${nodes.length}${shown}):**`);
-        for (const n of nodes.slice(0, MAX_TARGETS)) {
-          const { selector, where } = formatTarget(n.target);
-          lines.push(`  - ${mdCodeSpan(selector)}${where.length ? ` (in ${where.join(', in ')})` : ''}`);
-        }
-      }
-      lines.push('');
+      lines.push(`- **Help URL:** ${helpLink(v.helpUrl)}`, ...nodeLines('Affected elements', v.nodes ?? []), '');
     }
+  }
+
+  if (incomplete.length > 0) {
+    lines.push(`## Needs manual review (${incomplete.length})`, '');
+    lines.push('axe could not decide whether these elements pass, so they do not count as violations. Check them by hand.', '');
+    for (const r of incomplete) {
+      lines.push(`### ${mdText(r.id)}`, '');
+      if (r.help) lines.push(`- **Rule:** ${mdText(r.help)}`);
+      lines.push(`- **Help URL:** ${helpLink(r.helpUrl)}`, ...nodeLines('Elements to check', r.nodes ?? []), '');
+    }
+  }
+
+  if (tags.includes('wcag22aa')) {
+    lines.push('## Not covered by automated checks', '');
+    lines.push('These criteria are new in WCAG 2.2 and axe has no rule for them. Check them by hand, along with the older criteria it covers only in part or not at all.', '');
+    lines.push(...MANUAL_CRITERIA.map((c) => `- **${c.id} ${c.name}, ${c.level}:** ${c.check}`), '');
   }
   return lines.join('\n');
 }
@@ -340,7 +471,8 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
 // ---------------------------------------------------------------------------
 
 /**
- * Runs a WCAG 2.1 A and AA audit on a page using axe-core via Playwright.
+ * Runs a WCAG A and AA audit (2.1 by default) on a page using axe-core via
+ * Playwright.
  *
  * The page is audited after its load event, then up to `settleTimeoutMs` for
  * network idle and web fonts, then `waitFor` when given. A page opened from
@@ -351,7 +483,18 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
  * @param {string} opts.url - http(s), file or data URL, or a path to a local HTML file.
  * @param {string} opts.outDir - Directory for a11y-report.md and a11y-raw.json.
  * @param {string[]|string} [opts.tags] - axe tags (default DEFAULT_TAGS). Unknown tags throw.
+ * @param {'2.0'|'2.1'|'2.2'} [opts.wcagVersion] - Run the Level A and AA tags of this WCAG version
+ *   instead of `tags`; giving both throws.
  * @param {string} [opts.waitFor] - CSS selector that must be in the DOM before the audit.
+ * @param {'critical'|'serious'|'moderate'|'minor'|'none'} [opts.failOn='serious'] - The least serious
+ *   impact that makes `pass` false. A violation without an impact never does.
+ * @param {string[]|string} [opts.ignore] - axe rule ids to skip. Unknown ids throw.
+ * @param {string[]|string} [opts.exclude] - CSS selectors of elements to leave out, with everything
+ *   inside them. They match in the page itself, not inside its frames and shadow roots.
+ * @param {string} [opts.baseline] - A baseline file. The findings in it are left out of `violations`
+ *   and the report, so only new ones count. A file that cannot be used throws BASELINE_INVALID.
+ * @param {boolean} [opts.updateBaseline=false] - Write the findings of this run to `baseline`
+ *   (default: DEFAULT_BASELINE) and leave nothing out.
  * @param {number} [opts.timeoutMs=30000] - Navigation, load event and waitFor timeout.
  * @param {number} [opts.settleTimeoutMs=10000] - Max wait for network idle and fonts (best effort).
  * @param {number} [opts.analyzeTimeoutMs=60000] - Max time for the axe run.
@@ -362,11 +505,20 @@ export function buildMarkdownReport({ url, finalUrl, timestamp, violations, tags
  *   file, up to five, then one saying that more were blocked (default: printed to stderr).
  * @param {import('playwright').Browser} [opts.browser] - Browser to reuse; left open.
  * @returns {Promise<{ violations: { critical: Array, serious: Array, moderate: Array, minor: Array, all: Array },
- *   reportPath: string, rawPath: string, url: string, tags: string[] }>}
+ *   pass: boolean, reportPath: string, rawPath: string, url: string, tags: string[],
+ *   baselined?: number, fixed?: Array<{ rule: string, selector: string, count: number }>, notChecked?: number }>}
+ *   `baselined` and `fixed` only with `baseline`: how many findings were left out, and the known ones that
+ *   are gone. `notChecked` also with `updateBaseline`: how many known findings this run could not look for.
  */
 export async function auditPage(opts = {}) {
-  const { url, outDir, waitFor, allowHttpError = false, root, onWarning, browser: sharedBrowser } = opts;
+  const { url, outDir, wcagVersion, waitFor, allowHttpError = false, root, onWarning, browser: sharedBrowser } = opts;
   if (typeof outDir !== 'string' || outDir === '') throw new TypeError('auditPage: outDir must be a non-empty string');
+  if (wcagVersion != null) {
+    if (typeof wcagVersion !== 'string' || !Object.hasOwn(WCAG_TAGS, wcagVersion)) {
+      throw new TypeError('auditPage: wcagVersion must be "2.0", "2.1" or "2.2"');
+    }
+    if (opts.tags != null) throw new TypeError('auditPage: give wcagVersion or tags, not both');
+  }
   if (waitFor !== undefined && (typeof waitFor !== 'string' || waitFor.trim() === '')) {
     throw new TypeError('auditPage: waitFor must be a non-empty CSS selector');
   }
@@ -376,14 +528,26 @@ export async function auditPage(opts = {}) {
   if (onWarning != null && typeof onWarning !== 'function') {
     throw new TypeError('auditPage: onWarning must be a function (message) => void');
   }
+  const failOn = opts.failOn ?? DEFAULT_FAIL_ON;
+  if (!FAIL_ON_LEVELS.includes(failOn)) throw new TypeError(`auditPage: failOn must be one of ${FAIL_ON_LEVELS.join(', ')}`);
+  const exclude = [opts.exclude ?? []].flat();
+  if (exclude.some((s) => typeof s !== 'string')) throw new TypeError('auditPage: exclude must be a CSS selector or an array of them');
+  if (opts.baseline != null && (typeof opts.baseline !== 'string' || opts.baseline.trim() === '')) {
+    throw new TypeError('auditPage: baseline must be a non-empty string (the path of a file)');
+  }
   const warn = onWarning ?? ((message) => process.stderr.write(`atelier: warning: ${message}\n`));
   const timeoutMs = positiveMs(opts.timeoutMs, DEFAULTS.timeoutMs, 'timeoutMs');
   const settleTimeoutMs = positiveMs(opts.settleTimeoutMs, DEFAULTS.settleTimeoutMs, 'settleTimeoutMs');
   const analyzeTimeoutMs = positiveMs(opts.analyzeTimeoutMs, DEFAULTS.analyzeTimeoutMs, 'analyzeTimeoutMs');
+  const reportPath = join(outDir, 'a11y-report.md');
+  const rawPath = join(outDir, 'a11y-raw.json');
+  for (const file of [reportPath, rawPath]) resolveOutPath(file); // refuse a path before the browser starts
   const target = resolveTarget(url);
   const fileScope = resolveFileScope(target, root ?? undefined);
-  const tags = normalizeTags(opts.tags);
+  const tags = wcagVersion == null ? normalizeTags(opts.tags) : [...WCAG_TAGS[wcagVersion]];
   const AxeBuilder = await loadAxeBuilder();
+  const ignore = normalizeIgnore(opts.ignore);
+  const baseline = openBaseline('a11y', { url, baseline: opts.baseline ?? undefined, updateBaseline: Boolean(opts.updateBaseline) });
 
   const browser = sharedBrowser ?? (await launchChromium());
   let context;
@@ -397,7 +561,7 @@ export async function auditPage(opts = {}) {
     await openPage(page, target, { timeoutMs, settleTimeoutMs, waitFor, allowHttpError: Boolean(allowHttpError) });
     finalUrl = page.url();
     result = await withTimeout(
-      new AxeBuilder({ page }).withTags(tags).analyze(),
+      runAxe(AxeBuilder, page, { tags, ignore, exclude, ancestry: baseline !== null }),
       analyzeTimeoutMs,
       () => new AuditError(
         `axe did not finish within ${analyzeTimeoutMs} ms on ${target} (the page may be blocking its main thread)`,
@@ -412,26 +576,44 @@ export async function auditPage(opts = {}) {
 
   const ran = result.passes.length + result.violations.length + result.incomplete.length + result.inapplicable.length;
   if (ran === 0) {
-    throw new AuditError(`axe ran no rules for tags ${tags.join(', ')}; nothing was checked`, { code: 'NO_RULES' });
+    throw new AuditError(`axe ran no rules for tags ${tags.join(', ')}${ignore.length > 0 ? ' without the ignored ones' : ''}; nothing was checked`, { code: 'NO_RULES' });
   }
 
-  const violations = groupByImpact(result.violations);
-  const markdown = buildMarkdownReport({
+  if (baseline) {
+    // A rule that threw is in `incomplete`, with its error: nobody knows what it would have found.
+    for (const rule of [result.passes, result.violations, result.incomplete, result.inapplicable].flat()) {
+      if (!rule.error) baseline.ruleRan(rule.id);
+    }
+    for (const rule of result.incomplete) for (const node of rule.nodes) baseline.needsReview(rule.id, baselineSelector(node));
+  }
+  const violations = groupByImpact(baseline ? newViolations(result.violations, baseline) : result.violations);
+  // An update leaves nothing out, and what is fixed leaves the file.
+  const gate = baseline !== null && !baseline.update;
+  const fixed = gate ? baseline.fixed() : [];
+  let markdown = buildMarkdownReport({
     url: target,
     finalUrl,
     timestamp: new Date().toISOString(),
     violations,
     tags,
+    failOn,
+    ignore,
+    exclude,
+    baseline: baseline ?? undefined,
     axeVersion: result.testEngine?.version,
-    incompleteCount: result.incomplete.length,
+    incomplete: result.incomplete,
   });
+  if (fixed.length > 0) markdown += `\n${fixedSection(fixed, mdCodeSpan)}`;
 
-  mkdirSync(outDir, { recursive: true });
-  const reportPath = join(outDir, 'a11y-report.md');
-  const rawPath = join(outDir, 'a11y-raw.json');
-  writeFileSync(reportPath, markdown, 'utf8');
-  writeFileSync(rawPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
-  return { violations, reportPath, rawPath, url: target, tags };
+  writeFileAtomic(reportPath, markdown);
+  writeFileAtomic(rawPath, `${JSON.stringify(result, null, 2)}\n`);
+  if (baseline?.update) baseline.save();
+  const pass = passes(violations.all.map((v) => v.impact), failOn);
+  return {
+    violations, pass, reportPath, rawPath, url: target, tags,
+    ...(gate ? { baselined: baseline.leftOut, fixed } : {}),
+    ...(baseline ? { notChecked: baseline.notChecked } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -440,8 +622,8 @@ export async function auditPage(opts = {}) {
 
 export const USAGE = `Usage: atelier a11y <url|file> [outDir] [options]
 
-Audit a web page or local HTML file for WCAG 2.1 A and AA issues with axe-core
-in headless Chromium. Writes <outDir>/a11y-report.md and <outDir>/a11y-raw.json.
+Audit a web page or local HTML file for WCAG A and AA issues with axe-core in
+headless Chromium. Writes <outDir>/a11y-report.md and <outDir>/a11y-raw.json.
 
 Arguments:
   <url|file>                http(s), file or data URL, or a path to an HTML file
@@ -449,8 +631,18 @@ Arguments:
 
 Options:
   -o, --out <dir>           output directory (same as [outDir])
-  --tags <list>             comma-separated axe tags
+  --wcag <2.0|2.1|2.2>      WCAG version to check, Level A and AA (default: 2.1)
+  --tags <list>             comma-separated axe tags, instead of --wcag
                             (default: ${DEFAULT_TAGS.join(',')})
+  --fail-on <level>         exit 1 for this impact or worse: critical, serious,
+                            moderate, minor or none (default: serious)
+  --ignore <rule-id>        skip an axe rule such as color-contrast; repeatable
+  --exclude <selector>      leave out what matches this CSS selector, with
+                            everything inside it; repeatable
+  --baseline <file>         leave out the known findings this file lists, so
+                            that only new ones count
+  --update-baseline         write the findings of this run to the --baseline file
+                            (default: ${DEFAULT_BASELINE}) and exit 0
   --wait-for <selector>     wait until this CSS selector is in the DOM
   --timeout <ms>            navigation, load event and wait-for timeout
                             (default: ${DEFAULTS.timeoutMs})
@@ -462,13 +654,19 @@ Options:
   -h, --help                show this help
 
 Exit codes:
-  0  no critical or serious violations
-  1  critical or serious violations found
+  0  no critical or serious violations (by default; see --fail-on)
+  1  critical or serious violations found (by default; see --fail-on)
   2  usage error, or the audit could not run`;
 
 const CLI_OPTIONS = {
   out: { type: 'string', short: 'o' },
+  wcag: { type: 'string' },
   tags: { type: 'string' },
+  'fail-on': { type: 'string' },
+  ignore: { type: 'string', multiple: true },
+  exclude: { type: 'string', multiple: true },
+  baseline: { type: 'string' },
+  'update-baseline': { type: 'boolean' },
   'wait-for': { type: 'string' },
   timeout: { type: 'string' },
   'settle-timeout': { type: 'string' },
@@ -488,7 +686,7 @@ const MS_FLAGS = [
  * Run the CLI with `argv` (arguments after the script name).
  * @param {string[]} [argv]
  * @param {{ stdout?: { write(s: string): unknown }, stderr?: { write(s: string): unknown } }} [io]
- * @returns {Promise<number>} Exit code: 0 clean, 1 critical or serious found, 2 error.
+ * @returns {Promise<number>} Exit code: 0 pass, 1 violations at the --fail-on level or worse, 2 error.
  */
 export async function runCli(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr } = {}) {
   const usageError = (msg) => {
@@ -518,6 +716,11 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
     waitFor: values['wait-for'],
     allowHttpError: Boolean(values['allow-http-error']),
     root: values.root,
+    failOn: values['fail-on'],
+    ignore: values.ignore,
+    exclude: values.exclude,
+    baseline: values.baseline,
+    updateBaseline: values['update-baseline'],
     onWarning: (message) => stderr.write(`atelier: warning: ${message}\n`),
   };
   for (const [flag, key] of MS_FLAGS) {
@@ -528,18 +731,28 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
     }
     opts[key] = n;
   }
+  if (values.wcag !== undefined) {
+    if (values.tags !== undefined) return usageError('give --wcag or --tags, not both');
+    if (!Object.hasOwn(WCAG_TAGS, values.wcag)) return usageError(`--wcag must be 2.0, 2.1 or 2.2, got "${values.wcag}"`);
+    opts.wcagVersion = values.wcag;
+  }
   if (values.tags !== undefined) {
     opts.tags = values.tags.split(',').map((t) => t.trim()).filter(Boolean);
     if (opts.tags.length === 0) return usageError('--tags needs at least one tag');
   }
+  if (opts.failOn !== undefined && !FAIL_ON_LEVELS.includes(opts.failOn)) {
+    return usageError(`--fail-on must be one of ${FAIL_ON_LEVELS.join(', ')}, got "${opts.failOn}"`);
+  }
   if (opts.waitFor !== undefined && opts.waitFor.trim() === '') return usageError('--wait-for needs a CSS selector');
   if (opts.root !== undefined && opts.root.trim() === '') return usageError('--root needs a directory');
+  if (opts.baseline !== undefined && opts.baseline.trim() === '') return usageError('--baseline needs a file');
 
   try {
-    const { violations, reportPath } = await auditPage(opts);
+    const { violations, pass, reportPath, baselined, fixed, notChecked } = await auditPage(opts);
     stdout.write(`Report written to: ${reportPath}\n`);
     stdout.write(`Violations: ${IMPACTS.map((i) => `${i} ${violations[i].length}`).join(', ')}\n`);
-    return violations.critical.length + violations.serious.length > 0 ? 1 : 0;
+    stdout.write(baselineLine(opts, { baselined, fixed, notChecked }));
+    return pass || opts.updateBaseline ? 0 : 1;
   } catch (err) {
     stderr.write(`${formatError(err)}\n`);
     return 2;

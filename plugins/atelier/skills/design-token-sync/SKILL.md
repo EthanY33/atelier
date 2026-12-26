@@ -1,15 +1,16 @@
 ---
 name: design-token-sync
-description: Generate design tokens from the atelier brand file (.atelier/brand.json): CSS custom properties, a Tailwind theme config, typed JS constants (tokens.js + tokens.d.ts) and a Figma Variables REST API body. Use when creating or regenerating design tokens, CSS variables, a Tailwind config, TypeScript color constants or Figma variables after brand colors or fonts change.
+description: Generate design tokens from the atelier brand file (.atelier/brand.json): CSS custom properties, a Tailwind theme (a config file, or an @theme stylesheet for Tailwind 4), typed JS constants (tokens.js + tokens.d.ts) and a Figma Variables REST API body. Use when creating or regenerating design tokens, CSS variables, a Tailwind config or theme, TypeScript color constants or Figma variables after brand colors, fonts, corner radii, durations or easings change, or to fail CI when committed token files are stale.
 ---
 
-One-way: reads `.atelier/brand.json` (see brand-memory), writes token files. It never reads its outputs back and never calls Figma.
+One-way: reads `.atelier/brand.json` (see brand-memory), writes token files. It reads its outputs back only to compare them (`--check`) and never calls Figma.
 
 ## Run
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" tokens              # project root = cwd, writes dist/tokens/
 node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" tokens --root ./site --out src/styles/tokens --targets css,dts
+node "${CLAUDE_PLUGIN_ROOT}/bin/atelier" tokens --root ./site --out src/styles/tokens --targets css,dts --check   # writes nothing, exits 1 when a file is out of date
 ```
 
 JS API. The module path is passed as an argument and turned into a file URL, so the import works with Windows, macOS and Linux paths:
@@ -18,7 +19,7 @@ JS API. The module path is passed as an argument and turned into a file URL, so 
 node --input-type=module -e "const { pathToFileURL } = await import('node:url'); const m = await import(pathToFileURL(process.argv[1]).href); const files = await m.syncTokens({ projectRoot: '.', outDir: 'dist/tokens', targets: ['css', 'tailwind'] }); for (const f of files) console.log(f);" "${CLAUDE_SKILL_DIR}/index.mjs"
 ```
 
-`syncTokens({ projectRoot, outDir, targets })` resolves to the absolute paths it wrote. The same module exports the pure emitters `emitCss`, `emitTailwind`, `emitDts`, `emitJs` and `emitFigmaVariables`: each takes a brand config object and returns the file content as a string.
+`syncTokens({ projectRoot, outDir, targets, onWarning })` resolves to the absolute paths it wrote. `checkTokens({ projectRoot, outDir, targets })` writes nothing and resolves to `{ stale, missing }`, the absolute paths of the files that do not match brand.json. The same module exports the pure emitters `emitCss`, `emitTailwind`, `emitDts`, `emitJs`, `emitFigmaVariables` and `emitTailwindTheme`: each takes a brand config object and returns the file content as a string.
 
 ## Options
 
@@ -26,35 +27,54 @@ node --input-type=module -e "const { pathToFileURL } = await import('node:url');
 |---|---|---|---|
 | `[projectRoot]` or `--root <dir>` | `projectRoot` | cwd | Directory holding `.atelier/brand.json` |
 | `--out <dir>` | `outDir` | `dist/tokens` | Output directory: absolute, or relative to the project root |
-| `--targets <list>` | `targets` (array or comma string) | all | Any of `css`, `tailwind`, `dts`, `figma` |
+| `--targets <list>` | `targets` (array or comma string) | `css,tailwind,dts,figma` | Any of `css`, `tailwind`, `dts`, `figma` and `tailwind4` |
+| | `onWarning` | print to stderr | Function that receives one message per easing that is left out (see Notes) |
+| `--check` | `checkTokens()` | off | Write nothing. Print `stale: <path>` for each file whose text differs from what brand.json gives now, and `missing: <path>` for each file that does not exist |
 | `-h`, `--help` | | | Print usage to stdout and exit 0 |
 
-An unknown or empty target list is a usage error. All files are rendered before any is written.
+An unknown or empty target list is a usage error. All files are rendered before any is written. Give `--check` the same `--root`, `--out` and `--targets` the files were generated with. CRLF line endings do not count as a difference.
 
 ## Output
 
 | Target | File | Contents |
 |---|---|---|
-| css | `tokens.css` | `:root` with `--color-<key>` per palette entry and `--font-<slot>` per font |
-| tailwind | `tailwind.config.js` | ESM `export default { theme: { extend: { colors, fontFamily } } }` |
-| dts | `tokens.js` | ESM: frozen `colors` and `fonts` objects, plus one `export const` per color |
-| dts | `tokens.d.ts` | Types for `tokens.js`: `ColorName`, `FontName`, literal-typed `colors`, `fonts` and consts |
-| figma | `figma-variables.json` | Request body for Figma `POST /v1/files/:file_key/variables` |
+| css | `tokens.css` | `:root` with `--color-<key>` per palette entry, `--font-<slot>` per font, then `--duration-<key>`, `--easing-<key>` and `--radius-<key>` |
+| tailwind | `tailwind.config.js` | ESM `export default { theme: { extend: { colors, fontFamily, transitionDuration, transitionTimingFunction, borderRadius } } }` |
+| dts | `tokens.js` | ESM: frozen `colors`, `fonts`, `durations`, `easings` and `radii` objects, plus one `export const` per color |
+| dts | `tokens.d.ts` | Types for `tokens.js`: `ColorName`, `FontName`, `DurationName`, `EasingName`, `RadiusName`, literal-typed objects and consts |
+| figma | `figma-variables.json` | Request body for Figma `POST /v1/files/:file_key/variables`: colors, fonts and radii |
+| tailwind4 (opt-in) | `tailwind-theme.css` | One `@theme` block for Tailwind 4 with `--color-<key>`, `--font-<slot>`, `--radius-<key>`, `--ease-<key>` and `--transition-duration-<key>` |
 
-The CLI prints one absolute path per line; the API returns them in the order tokens.css, tailwind.config.js, tokens.d.ts, figma-variables.json, tokens.js (only the requested targets).
+Durations, easings and radii come from `motion.duration`, `motion.easing` and `surfaces.radius` in brand.json. Each of these groups is written only when it has entries.
 
-`tokens.css` starts with `/* Generated by atelier design-token-sync. Do not edit by hand. */`. `tailwind.config.js`, `tokens.js` and `tokens.d.ts` start with the same text as a `//` comment. `figma-variables.json` has no header (JSON has no comments). Do not hand-edit: change brand.json and re-run.
+The CLI prints one absolute path per line; the API returns them in the order tokens.css, tailwind.config.js, tokens.d.ts, figma-variables.json, tokens.js, tailwind-theme.css (only the requested targets).
 
-Use the Tailwind file as a preset (`import tokens from './dist/tokens/tailwind.config.js'`, then `presets: [tokens]`), or with Tailwind v4 via `@config`.
+`tokens.css` and `tailwind-theme.css` start with `/* Generated by atelier design-token-sync. Do not edit by hand. */`. `tailwind.config.js`, `tokens.js` and `tokens.d.ts` start with the same text as a `//` comment. `figma-variables.json` has no header (JSON has no comments). Do not hand-edit: change brand.json and re-run.
+
+Choose the Tailwind target by the project's `tailwindcss` version:
+
+- 4.x: `tailwind4`. A run without `--targets` does not write it, so ask for it by name. Import the file in the main stylesheet, after Tailwind and with a path relative to that stylesheet:
+
+  ```css
+  @import "tailwindcss";
+  @import "./dist/tokens/tailwind-theme.css";
+  ```
+
+  Utilities then read the variables (`bg-<key>` uses `var(--color-<key>)`), so changing a variable in the page changes them.
+- 3.x: `tailwind`. Use the file as a preset (`import tokens from './dist/tokens/tailwind.config.js'`, then `presets: [tokens]`). Tailwind 4 can load it too, via `@config`, but that writes the fixed values into the utilities instead of `var()`.
 
 ## Exit codes
 
-- `0`: files written, or `--help`.
+- `0`: files written, every file up to date (`--check`), or `--help`.
+- `1`: `--check` found a stale or missing file. Run the same command without `--check` to regenerate them.
 - `2`: usage error (usage printed to stderr), or a failure such as a missing or invalid brand.json (`atelier: <message>` on stderr).
 
 ## Notes
 
-- Fonts are emitted as CSS font-family lists. `Silkscreen, 'Courier New', monospace` becomes `"Silkscreen", "Courier New", monospace`: family names are quoted and escaped, generic families (serif, sans-serif, monospace, system-ui, ui-monospace and the like) and the vendor keywords `-apple-system` and `BlinkMacSystemFont` stay bare. Tailwind gets one array entry per family, with `sans-serif` (`monospace` for the mono slot) appended when the stack has no generic family. The vendor keywords do not count as one, because a browser without them skips them.
-- Any palette key brand.json allows works (`brand-500`, `default`); object keys are quoted where needed. Named exports in tokens.js use safe identifiers: other keys are camelCased (`brand-500` -> `brand500`, `brand-primary` -> `brandPrimary`), reserved words and the names `colors`, `fonts` and `Object` get a trailing `_` (`default` -> `default_`, `Object` -> `Object_`), and a name that is already taken gets another `_`. `colors['brand-500']` always works with the original key, and tokens.d.ts marks each renamed export with its key.
-- Figma body: a `palette` collection of COLOR variables (`{ r, g, b, a }` from 0 to 1) and a `typography` collection of STRING variables holding the first family of each stack, each collection with one mode named `default`. To apply it: `curl -X POST -H "X-Figma-Token: $FIGMA_TOKEN" -H "Content-Type: application/json" --data @dist/tokens/figma-variables.json https://api.figma.com/v1/files/<file_key>/variables`. Figma allows this endpoint only for full members of Enterprise orgs, with a token that has the `file_variables:write` scope. Every change is a CREATE, so posting twice duplicates the collections.
+- Fonts are emitted as CSS font-family lists. `Silkscreen, 'Courier New', monospace` becomes `"Silkscreen", "Courier New", monospace`: family names are quoted and escaped, generic families (serif, sans-serif, monospace, system-ui, ui-monospace and the like) and the vendor keywords `-apple-system` and `BlinkMacSystemFont` stay bare. `tailwind.config.js` gets one array entry per family. Both Tailwind files append `sans-serif` (`monospace` for the mono slot) when the stack has no generic family. The vendor keywords do not count as one, because a browser without them skips them.
+- Any palette key brand.json allows works (`brand-500`, `default`); object keys are quoted where needed. Named exports in tokens.js use safe identifiers: other keys are camelCased (`brand-500` -> `brand500`, `brand-primary` -> `brandPrimary`), reserved words and the names `colors`, `fonts` and `Object` get a trailing `_` (`default` -> `default_`, `Object` -> `Object_`), as do `durations`, `easings` and `radii` when that object is written, and a name that is already taken gets another `_`. `colors['brand-500']` always works with the original key, and tokens.d.ts marks each renamed export with its key.
+- An easing is emitted when it is a CSS keyword (`linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `step-start`, `step-end`), or `cubic-bezier()`, `steps()` or `linear()` whose arguments hold only letters, digits, spaces and `. , % + -`. brand.json accepts any text there and the value goes into CSS unquoted, so anything else is left out of every file, with one `atelier: warning: ...` line on stderr. The other tokens are still written and the exit code is 0.
+- In Tailwind the keys become `duration-<key>`, `ease-<key>` and `rounded-<key>`. A key that Tailwind has too, such as `sm` or `out`, replaces its own `rounded-sm` or `ease-out`.
+- `surfaces.elevation` and `surfaces.zIndexMax` are not emitted: an elevation is a bare level from 0 to 24 with no shadow behind it, and `zIndexMax` is a budget for runtime-ux-audit, not a value to style with.
+- Figma body: a `palette` collection of COLOR variables (`{ r, g, b, a }` from 0 to 1), a `typography` collection of STRING variables holding the first family of each stack, and a `radius` collection of FLOAT variables in px, each collection with one mode named `default`. A `rem` radius is multiplied by 16; an `em` or `%` radius has no fixed px value and is left out, and so are durations and easings. To apply it: `curl -X POST -H "X-Figma-Token: $FIGMA_TOKEN" -H "Content-Type: application/json" --data @dist/tokens/figma-variables.json https://api.figma.com/v1/files/<file_key>/variables`. Figma allows this endpoint only for full members of Enterprise orgs, with a token that has the `file_variables:write` scope. Every change is a CREATE, so posting twice duplicates the collections.
 - Empty typography values are skipped in every output. Every value is escaped for its format, so a brand.json value cannot break out of a string or a declaration.
