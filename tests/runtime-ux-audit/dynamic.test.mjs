@@ -1348,7 +1348,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
     });
   }, 120_000);
 
-  it('measures nothing on the error page that a visit ends on when the page leaves after its load', async () => {
+  it.each([0, 200])('measures nothing when the page tries to leave %i ms after load', async (delay) => {
     const hits = [];
     let documents = 0;
     await otherOrigin(hits, (other) => withServer((req, res) => {
@@ -1356,13 +1356,17 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       res.writeHead(200, { 'content-type': 'text/html' });
       // The first visits, for the layout, keyboard and motion probes, begin with the fourth load.
       res.end('<!doctype html><meta name="viewport" content="width=device-width"><title>t</title><p>audited</p>'
-        + (documents > 3 ? `<script>addEventListener('load', () => setTimeout(() => { location.href = '${other}/late'; }, 50));</script>` : ''));
+        + (documents > 3 ? `<script>addEventListener('load', () => setTimeout(() => { location.href = '${other}/late'; }, ${delay}));</script>` : ''));
     }, async (base) => {
       const out = await runDynamicPass(httpInput(base));
       expect(hits).toEqual([]);
+      expect(JSON.stringify(out)).not.toContain('INTERNAL-TOKEN');
+      // If the redirect interrupts the shared load, both layout probes report
+      // the refusal. Otherwise text spacing reports it and reflow sees Chromium's error page.
+      const errorPage = 'the page left the audited origin (it is on chrome-error://chromewebdata/), so it was not probed';
       expect(out.errors).toEqual([
         { probe: 'text-spacing', message: refusedFor(other) },
-        { probe: 'reflow', message: 'the page left the audited origin (it is on chrome-error://chromewebdata/), so it was not probed' },
+        { probe: 'reflow', message: expect.toBeOneOf([refusedFor(other), errorPage]) },
         { probe: 'keyboard', message: refusedFor(other) },
         { probe: 'motion', message: refusedFor(other) },
       ]);
