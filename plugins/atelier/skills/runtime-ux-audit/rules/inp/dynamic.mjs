@@ -13,6 +13,7 @@ const ms = (v) => Math.round(num(v) ?? 0);
 export const inpEstimateOverBudget = defineRule({
   id: 'inp-estimate-over-budget',
   phase: 'dynamic',
+  probe: 'interactions',
   brand: true,
   severity: 'serious',
   confidence: 'medium',
@@ -57,6 +58,7 @@ export const inpEstimateOverBudget = defineRule({
 export const loafLongScript = defineRule({
   id: 'loaf-long-script',
   phase: 'dynamic',
+  probe: 'interactions',
   severity: 'serious',
   confidence: 'high',
   methods: ['trace'],

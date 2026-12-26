@@ -2386,8 +2386,13 @@ describe.skipIf(!chromiumAvailable)('layout, keyboard and motion probes in Chrom
 
     it('looks at a page that loads itself again when the setting changes', async () => {
       const body = '<p class="float" id="hero">Text</p><script>matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => location.reload());</script>';
-      // The page of the run before is still open when the setting changes.
-      for (const run of [1, 2]) expect(await moversOf(body, FLOAT), `run ${run}`).toEqual(['#hero']);
+      for (const run of [1, 2]) {
+        expect(await moversOf(body, FLOAT), `run ${run}`).toEqual(['#hero']);
+        // Restoring the preference triggers a reload after the probe returns. Verify it, then
+        // leave the document so its listener cannot race the next probe's navigation.
+        await page.waitForFunction(() => performance.getEntriesByType('navigation')[0]?.type === 'reload' && document.readyState === 'complete');
+        await page.goto('about:blank');
+      }
     }, 60_000);
 
     it('does not start in a document that is still loading', async () => {

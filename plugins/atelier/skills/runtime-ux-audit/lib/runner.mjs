@@ -229,7 +229,9 @@ export function runRules(ctx, rules, opts = {}) {
     const place = (node) => baselineSelector(id, node);
     // How many known findings of a baseline entry this run could not have seen.
     const unseen = (e) => (isUnread(rule, e.selector) ? e.known : sawRendered ? 0 : e.dynamic);
-    let ranWhole = true;
+    // Some probes return the measurements they made before an error. Count those
+    // findings as usual, but the baseline cannot retire any that probe missed.
+    let ranWhole = !rule.probe || !ctx.dynamic?.errors?.some((e) => e.probe === rule.probe);
     let result;
     try {
       result = invoke(rule, ctx);

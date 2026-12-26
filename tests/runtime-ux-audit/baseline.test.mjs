@@ -370,6 +370,43 @@ describe('fixed findings', () => {
     expect(entries()).toEqual([]);
   });
 
+  it.each([
+    ['motion', 'scrolling took longer than 5000 ms, so motion further down the page was not looked for', ['#footer']],
+    ['motion', 'not every animation could be looked at: no box', ['#footer']],
+    ['interactions', 'navigated-away: tapping #more left the page; tapping stopped', ['', 'app.js']],
+    ['dialogs', 'the page navigated while the dialog probe ran', ['#open']],
+  ])('keep unseen findings of a partial %s probe, but only of that probe (%s)', async (probe, message, unchecked) => {
+    writeFiles(dir, { 'index.html': page('<main></main>') });
+    const motion = 'motion-persists-under-reduced-motion';
+    const rules = only(motion, 'inp-estimate-over-budget', 'loaf-long-script', 'focus-lost-after-close');
+    const run = (first, errors = []) => ({
+      rules, dynamic: true, dynamicImpl: async () => ({
+        errors,
+        motion: { animations: ['#hero', first ? '#footer' : '#new'].map((selector) => ({ selector, kind: 'animation', name: 'float', durationMs: 1500, infinite: true })) },
+        interactions: {
+          inp: { estimateMs: first ? 500 : 30 },
+          loaf: first ? [{ scripts: [{ sourceURL: 'app.js', durationMs: 200 }] }] : [],
+        },
+        dialogs: [{ trigger: first ? '#open' : '#other', opened: true, closed: true, activeAfterClose: first ? 'body' : '#other' }],
+      }),
+    });
+    await record(run(true));
+    const missing = entries().filter((e) => e.selector !== '#hero');
+    expect(missing).toHaveLength(4);
+    const partial = run(false, [{ probe, message }]);
+    const res = await gate(partial);
+    expect(found(res)).toEqual({ [motion]: ['#new'] });
+    expect(res.summary.baselined).toBe(1);
+    expect(res.notChecked).toBe(unchecked.length);
+    expect(res.fixed.map((e) => e.selector)).toEqual(missing.map((e) => e.selector).filter((s) => !unchecked.includes(s)));
+    expect((await record(partial)).notChecked).toBe(unchecked.length);
+    expect(entries().map((e) => e.selector).sort()).toEqual(['#hero', '#new', ...unchecked].sort());
+    // A complete run can retire the remaining entries.
+    expect((await gate(run(false))).fixed.map((e) => e.selector)).toEqual(unchecked);
+    await record(run(false));
+    expect(entries().map((e) => e.selector)).toEqual(['#hero', '#new']);
+  });
+
   it('do not include a rule that failed to run, or one that needs data this run does not have', async () => {
     const base = { area: 'inp', severity: 'serious', confidence: 'high', methods: ['html'], phase: 'static', description: 'Test rule.', helpUrl: 'https://example.com/help' };
     const rule = (id, check, extra) => ({ ...base, id: toFullRuleId(id), check, ...extra });

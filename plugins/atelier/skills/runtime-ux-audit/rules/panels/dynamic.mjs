@@ -8,6 +8,7 @@ const LOST_FOCUS = new Set(['body', 'html']);
 
 const focusLostAfterClose = panelsRule('focus-lost-after-close', {
   phase: 'dynamic',
+  probe: 'dialogs',
   severity: 'serious',
   confidence: 'high',
   methods: ['trace'],

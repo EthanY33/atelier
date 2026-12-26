@@ -18,6 +18,7 @@ export const motionPersistsUnderReducedMotion = {
   confidence: 'high',
   methods: ['dom'],
   phase: 'dynamic',
+  probe: 'motion',
   description: 'Something on the page still moves with prefers-reduced-motion: reduce, the setting of people who get dizzy or sick from motion on a screen.',
   helpUrl: HELP.reducedMotion,
   check(ctx) {
