@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- og-card-generator and html-to-video now pause briefly between failed screenshot attempts so a busy Chromium has time to draw the frame. The wait does not advance the recording.
 - Ordinary files are replaced only after the new content is complete. A locked file can now cause a write error. Other hard links to the old file keep their contents. Image exports check for links to the source and preserve existing files during cleanup.
 - MP4 recordings with audio keep all frames up to the end of the shorter stream. Previously the last few frames could disappear.
 - Updating a baseline after a partial motion, interaction or dialog check keeps findings the browser could not verify.
