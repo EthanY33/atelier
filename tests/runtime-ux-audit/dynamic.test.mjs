@@ -1296,22 +1296,48 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
     });
   }, 120_000);
 
-  it('keeps the facts of the other probes when only the load for the layout probes fails', async () => {
+  // Sweep, dialogs and the back/forward cache check use the same browser
+  // context. Mark its last load. A history miss can fetch it again, but the
+  // later probes start in fresh contexts and never send this cookie.
+  function nextProbeLoad(req, res, count, historyLoad = 3) {
+    if (req.headers.cookie === 'history=1') return count;
+    if (count + 1 === historyLoad) res.setHeader('Set-Cookie', 'history=1; Path=/');
+    return count + 1;
+  }
+
+  // These tests check that a different probe failing preserves the cache
+  // measurement. The dedicated cache tests above require a hit and a miss.
+  function expectCacheMeasurement(state) {
+    expect(state).toEqual({ supported: true, restored: expect.any(Boolean), reasons: expect.any(Array) });
+    if (state.restored) expect(state.reasons).toEqual([]);
+  }
+
+  it.each([false, true])('keeps the facts of the other probes when only the load for the layout probes fails (force history reload: %s)', async (forceReload) => {
     let documents = 0;
+    let requests = 0;
     await withServer((req, res) => {
       if (req.url !== '/') {
         res.writeHead(404);
         res.end();
         return;
       }
-      documents += 1;
-      // The first three loads are for the sweep, the dialogs and the bfcache, the last two for the keyboard and for motion.
+      requests += 1;
+      documents = nextProbeLoad(req, res, documents);
+      if (forceReload) res.setHeader('Cache-Control', 'no-store');
       res.writeHead(documents === 4 ? 503 : 200, { 'content-type': 'text/html' });
       res.end('<!doctype html><meta name="viewport" content="width=device-width"><p>audited</p><button id="ok" type="button">OK</button>');
     }, async (base) => {
-      const out = await runDynamicPass(httpInput(base));
+      const input = httpInput(base);
+      // Playwright disables the back/forward cache by default. Also turn off
+      // the HTTP cache above so going back must fetch the page again.
+      if (forceReload) input.launch = (opts) => launchUxChromium({ ...opts, ignoreDefaultArgs: [] });
+      const out = await runDynamicPass(input);
       expect(out.dialogs).toEqual([]);
-      expect(out.bfcache).toEqual({ supported: true, restored: true, reasons: [] });
+      expectCacheMeasurement(out.bfcache);
+      if (forceReload) {
+        expect(out.bfcache.restored).toBe(false);
+        expect(requests).toBe(7);
+      }
       expect(out.reflow).toBeNull();
       expect(out.textSpacing).toBeNull();
       const message = 'the page answered Chromium with HTTP 503, so it was not probed';
@@ -1326,7 +1352,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
     const hits = [];
     let documents = 0;
     await otherOrigin(hits, (other) => withServer((req, res) => {
-      if (req.url === '/') documents += 1;
+      if (req.url === '/') documents = nextProbeLoad(req, res, documents);
       res.writeHead(200, { 'content-type': 'text/html' });
       // The first visits, for the layout, keyboard and motion probes, begin with the fourth load.
       res.end('<!doctype html><meta name="viewport" content="width=device-width"><title>t</title><p>audited</p>'
@@ -1347,7 +1373,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
   it('drops only the reflow facts when the page loads itself again and its server answers with an error', async () => {
     let documents = 0;
     await withServer((req, res) => {
-      if (req.url === '/') documents += 1;
+      if (req.url === '/') documents = nextProbeLoad(req, res, documents);
       // The fourth load is the one for the layout probes. The page asks for the next one itself, once it is 320 px wide.
       const down = documents === 5;
       res.writeHead(down ? 503 : 200, { 'content-type': 'text/html' });
@@ -1369,7 +1395,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
         res.end();
         return;
       }
-      documents += 1;
+      documents = nextProbeLoad(req, res, documents);
       // It is the last one.
       res.writeHead(documents === 6 ? 503 : 200, { 'content-type': 'text/html' });
       res.end('<!doctype html><meta name="viewport" content="width=device-width"><p>audited</p><button id="ok" type="button">OK</button>');
@@ -1389,7 +1415,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
         res.end();
         return;
       }
-      documents += 1;
+      documents = nextProbeLoad(req, res, documents);
       // The second load is the one for the dialogs. An error without a body makes Chromium show a page of its own.
       const failed = documents === 2;
       res.writeHead(failed ? 502 : 200, { 'content-type': 'text/html' });
@@ -1398,7 +1424,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       const out = await runDynamicPass(httpInput(base));
       expect(out.errors).toEqual([{ probe: 'dialogs', message: expect.stringContaining('net::ERR_HTTP_RESPONSE_CODE_FAILURE') }]);
       expect(out.dialogs).toBeNull();
-      expect(out.bfcache).toEqual({ supported: true, restored: true, reasons: [] });
+      expectCacheMeasurement(out.bfcache);
       expect(out.textSpacing).toEqual({ clipped: [] });
       expect(out.reflow).toMatchObject({ clientWidth: 320, scrollWidth: 320 });
       expect(out.keyboard).toEqual({ stops: 0, obscured: [], noIndicator: [] });
@@ -1558,7 +1584,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
           expect(out.keyboard, go).toBeNull();
           expect(out.errors, go).toEqual([{ probe: 'keyboard', message }]);
           expect(out.dialogs, go).toMatchObject([{ trigger: '#open', opened: true, closed: true, restoredToTrigger: true }]);
-          expect(out.bfcache, go).toEqual({ supported: true, restored: true, reasons: [] });
+          expectCacheMeasurement(out.bfcache);
           expect(out.motion, go).toEqual({ animations: [] });
         });
       }
@@ -1594,7 +1620,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
   it('loads the page anew for each probe when a redirect has given its URL a fragment', async () => {
     let loads = 0;
     await withServer((req, res) => {
-      if (req.url === '/app') loads += 1;
+      if (req.url === '/app') loads = nextProbeLoad(req, res, loads, 4); // static fetch before Chromium
       if (req.url === '/') res.writeHead(302, { location: '/app#/home' });
       else res.writeHead(req.url === '/app' ? 200 : 404, { 'content-type': 'text/html' });
       res.end(req.url === '/app' ? '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width"><title>t</title><p>Shop</p>' : '');
@@ -1623,7 +1649,7 @@ describe.skipIf(!chromiumAvailable)('dynamic pass in Chromium', () => {
       expect(out.errors).toEqual([]);
       expect(out.navigation).toMatchObject({ status: 200, finalUrl: '/home' });
       expect(hits).toContain('GET /frame');
-      expect(out.bfcache).toEqual({ supported: true, restored: true, reasons: [] });
+      expectCacheMeasurement(out.bfcache);
     }));
   }, 120_000);
 
