@@ -23,5 +23,6 @@ atelier runs locally with your user's permissions, on inputs you point it at. Th
 - **Generated code** (`design-token-sync`): values from `brand.json` are emitted with `JSON.stringify` so they cannot escape a string literal in `tailwind.config.js` or `tokens.d.ts`.
 - **Untrusted pages** (`runtime-ux-audit`, `accessibility-design-audit`, `og-card-generator`): the static audit never executes page JavaScript, only fetches same-origin subresources by default, and caps response size and time.
 - **brand.json** is schema-validated on every load and save.
+- **Output paths.** Before writing, the skills check that a link or junction in a project output path resolves inside the project. The GitHub Action checks the report paths again before reading them for the job summary. A broken link or one that leaves the project stops the operation. Paths explicitly supplied outside the project are trusted. These checks assume no other process is changing the directory tree during the operation.
 
 atelier sends no telemetry and makes no network requests other than the pages you ask it to audit or record.

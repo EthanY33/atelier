@@ -9,10 +9,9 @@
  * order the audit reports them, are the known ones. `dynamic`, which most
  * entries do not have, is how many of them only a run with --dynamic finds.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readJsonFile } from './io.mjs';
+import { readJsonFile, resolveOutPath, writeFileAtomic } from './io.mjs';
 import { PreflightError } from './preflight.mjs';
 
 /** The file updateBaseline writes when baseline names none. */
@@ -127,16 +126,18 @@ function readBaseline(file, optional) {
  * @returns {ReturnType<typeof tracker>|null} null when the options ask for no baseline
  * @throws {PreflightError} BASELINE_INVALID when the file is missing, malformed or newer than this
  *   version. An update may start a new file, but it never replaces one that it cannot read.
+ *   OUTPUT_OUTSIDE_ROOT when an update would write out of `cwd` through a link.
  */
 export function openBaseline(audit, { url, baseline, updateBaseline = false, cwd = process.cwd() }) {
   if (baseline === undefined && !updateBaseline) return null;
   const file = resolve(cwd, baseline ?? DEFAULT_BASELINE);
+  if (updateBaseline) resolveOutPath(file, cwd);
   const page = pageName(url, file, cwd);
   const entries = readBaseline(file, updateBaseline)[audit].filter((e) => e.page === page);
-  return tracker({ audit, file, page, entries, update: updateBaseline });
+  return tracker({ audit, file, cwd, page, entries, update: updateBaseline });
 }
 
-function tracker({ audit, file, page, entries, update }) {
+function tracker({ audit, file, cwd, page, entries, update }) {
   const tallies = new Map();
   const tally = (rule, selector) => {
     const key = keyOf(rule, selector);
@@ -213,8 +214,7 @@ function tracker({ audit, file, page, entries, update }) {
       const list = (all) => all
         .map((e) => ({ page: e.page, rule: e.rule, selector: e.selector, count: e.count, ...(e.dynamic ? { dynamic: e.dynamic } : {}) }))
         .sort((a, b) => cmp(a.page, b.page) || cmp(a.rule, b.rule) || cmp(a.selector, b.selector));
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, a11y: list(next.a11y), ux: list(next.ux) }, null, 2)}\n`, 'utf8');
+      writeFileAtomic(file, `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, a11y: list(next.a11y), ux: list(next.ux) }, null, 2)}\n`, cwd);
     },
   };
 }

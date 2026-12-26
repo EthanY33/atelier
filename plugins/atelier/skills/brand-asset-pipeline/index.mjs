@@ -6,13 +6,13 @@
  * has been validated and every image has rendered, so a bad argument or a
  * broken mark never leaves a half-written output directory.
  */
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { isMain } from '../../lib/cli.mjs';
-import { decodeText, isNetworkPath, resolveBrandPath } from '../../lib/io.mjs';
+import { decodeText, isNetworkPath, resolveBrandPath, resolveOutPath, writeFileAtomic } from '../../lib/io.mjs';
 import { PreflightError, formatError } from '../../lib/preflight.mjs';
 
 // ---------------------------------------------------------------------------
@@ -593,6 +593,9 @@ export async function generateAssets({ markSvg, outDir, targets, backgroundColor
     throw new TypeError('markSvg is required: the path to the SVG mark (or set logos.mark in brand.json).');
   }
 
+  // Before the images are made, so that a refusal leaves no partial set.
+  for (const target of selected) for (const spec of PRESETS[target]) resolveOutPath(join(outDir, spec.name));
+
   const sharp = await loadSharp();
   const mark = await loadMark(sharp, markPath);
   await assertVisible(sharp, mark);
@@ -608,8 +611,7 @@ export async function generateAssets({ markSvg, outDir, targets, backgroundColor
     }
   }
 
-  mkdirSync(outDir, { recursive: true });
-  for (const { path, buf } of outputs) writeFileSync(path, buf);
+  for (const { path, buf } of outputs) writeFileAtomic(path, buf);
   return { files: outputs.map((o) => o.path), targets: selected, backgroundColor: bgString };
 }
 

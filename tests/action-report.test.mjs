@@ -3,7 +3,7 @@
  * written here, so nothing needs Chromium. tests/action-yml.test.mjs runs it
  * from the action's own shell.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -128,6 +128,19 @@ describe('a baseline', () => {
 });
 
 describe('an audit without a report of its own', () => {
+  it('cannot read a report through a link out of the workspace, even after a successful audit', () => {
+    writeReport('ux', uxRaw(), '# Outside the workspace\n');
+    const workspace = join(tmp, 'work');
+    mkdirSync(workspace);
+    const linked = join(workspace, 'linked');
+    symlinkSync(out, linked, 'junction');
+    const r = report({ UX_CODE: '0', GITHUB_WORKSPACE: workspace, OUT: linked });
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('leads out');
+    expect(r.summary).toBe('');
+    expect(r.outputs).toEqual({});
+  });
+
   it('that could not run gets empty outputs and a row, and its old report is left out', () => {
     writeReport('a11y', { violations: [axeRule('image-alt', 'critical')] }, '# Old report\n');
     writeReport('ux', uxRaw({ serious: 1 }), '# Runtime UX audit\n');

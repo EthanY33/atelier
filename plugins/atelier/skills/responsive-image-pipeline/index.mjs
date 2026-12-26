@@ -5,13 +5,13 @@
  * files that were actually written.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { isMain } from '../../lib/cli.mjs';
-import { readJsonFile, readTextFile } from '../../lib/io.mjs';
+import { readJsonFile, readTextFile, resolveOutPath, writeFileAtomic } from '../../lib/io.mjs';
 import { PreflightError, formatError } from '../../lib/preflight.mjs';
 
 // ---------------------------------------------------------------------------
@@ -70,7 +70,8 @@ function stem(filePath) {
   return ext ? base.slice(0, -ext.length) : base;
 }
 
-const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+const pathKey = (p) => process.platform === 'win32' ? p.toLowerCase() : p;
+const samePath = (a, b) => pathKey(a) === pathKey(b);
 
 /** Real path when it exists, so junctions and symlinks compare equal. */
 function real(p) {
@@ -344,7 +345,20 @@ function dimensionAttrs(images, width) {
  *   images: Array<{ path: string, format: string, width: number, height: number }>,
  * }>}
  */
-export async function processImage({
+export async function processImage(opts = {}) {
+  return processOne(opts);
+}
+
+// A CLI batch shares these maps so no output can replace an input we have
+// yet to read, or share a destination with a different output.
+function batchPaths(inputs) {
+  return {
+    sources: new Map(inputs.map((input) => [pathKey(real(input)), input])),
+    outputs: new Map(),
+  };
+}
+
+async function processOne({
   input,
   outDir,
   widths = DEFAULT_WIDTHS,
@@ -354,7 +368,7 @@ export async function processImage({
   quality,
   background = '#ffffff',
   name,
-} = {}) {
+}, batch) {
   input = toPath(input, 'input');
   if (typeof outDir !== 'string' || outDir === '') throw new TypeError('outDir must be a folder path');
   const requested = toWidths(widths);
@@ -380,13 +394,29 @@ export async function processImage({
   const srcH = meta.autoOrient?.height ?? meta.height;
   if (!srcW || !srcH) throw new Error(`Cannot read the dimensions of ${input}`);
 
+  resolveOutPath(outDir); // before a folder is made through a link
   mkdirSync(outDir, { recursive: true });
   const inputReal = real(input);
   const outReal = real(outDir);
   const sourceRel = relative(outReal, inputReal).split(sep).join('/');
-  const cachePath = join(outDir, `${name}.cache`);
-  const lqipFile = `${name}-lqip.txt`;
-  const lqipPath = join(outDir, lqipFile);
+  const { sources, outputs } = batch ?? batchPaths([input]);
+  // Check the destination even on cache hits. A link can change between runs,
+  // and even a link that stays inside the project could point to the source.
+  function outputPath(file) {
+    const path = join(outDir, file);
+    const key = pathKey(real(resolveOutPath(path)));
+    if (sources.has(key)) {
+      throw new Error(`Output ${file} would overwrite the source image ${sources.get(key)}. Pass a different name or output folder.`);
+    }
+    const previous = outputs.get(key);
+    if (previous && (previous.input !== input || previous.file !== file)) {
+      throw new Error(`Outputs ${file} and ${previous.file} would write to the same file. Pass a different name or output folder.`);
+    }
+    outputs.set(key, { input, file });
+    return path;
+  }
+  const cachePath = outputPath(`${name}.cache`);
+  const lqipPath = outputPath(`${name}-lqip.txt`);
 
   // Two different sources must not share one output name.
   const prev = readCache(cachePath);
@@ -421,7 +451,8 @@ export async function processImage({
     prev.pipeline === PIPELINE_VERSION &&
     prev.key === key &&
     isValidManifest(prev.manifest) &&
-    [...prev.manifest.images.map((i) => i.file), lqipFile].every((f) => existsSync(join(outDir, f)))
+    prev.manifest.images.every((i) => existsSync(outputPath(i.file))) &&
+    (!prev.manifest.fallbackFile || existsSync(outputPath(prev.manifest.fallbackFile)))
   ) {
     try {
       const lqip = readTextFile(lqipPath).trim();
@@ -457,16 +488,18 @@ export async function processImage({
     plan.push({ file: fallbackFile, format: fallbackFormat, width: top, role: 'fallback' });
   }
 
-  // Never overwrite the source itself (possible with a custom name).
-  for (const p of [...plan.map((x) => x.file), lqipFile, `${name}.cache`]) {
-    if (samePath(resolve(outReal, p), inputReal)) {
-      throw new Error(`Output ${p} would overwrite the source image ${input}. Pass a different name or output folder.`);
-    }
-  }
+  for (const job of plan) outputPath(job.file);
   checkDimensions(plan, input, srcW, srcH);
 
-  // Regenerate. Drop the old manifest first so a failed run is never a cache hit.
-  rmSync(cachePath, { force: true });
+  // Invalidate before replacing any variant. Keep the name's owner and write
+  // through a valid cache link instead of unlinking it.
+  if (prev) writeFileAtomic(cachePath, `${JSON.stringify({ source: sourceRel })}\n`);
+  const created = [];
+  function writeOutput(path, data) {
+    const existed = lstatSync(path, { throwIfNoEntry: false });
+    writeFileAtomic(path, data);
+    if (!existed) created.push(path);
+  }
 
   const enc = { quality: q, hasAlpha, background };
   const images = [];
@@ -477,7 +510,11 @@ export async function processImage({
       const resized = img.clone().resize({ width: w, withoutEnlargement: true });
       const jobs = plan.filter((x) => x.width === w);
       // allSettled, not all: no sibling encode may still be writing when the cleanup below runs.
-      const settled = await Promise.allSettled(jobs.map((x) => encode(resized.clone(), x.format, enc).toFile(join(outDir, x.file))));
+      const settled = await Promise.allSettled(jobs.map(async (x) => {
+        const { data, info } = await encode(resized.clone(), x.format, enc).toBuffer({ resolveWithObject: true });
+        writeOutput(join(outDir, x.file), data);
+        return info;
+      }));
       const bad = settled.findIndex((r) => r.status === 'rejected');
       if (bad !== -1) throw encodeError(`${input} as ${jobs[bad].format} at ${w} px`, settled[bad].reason);
       jobs.forEach((x, i) => images.push({ file: x.file, format: x.format, width: settled[i].value.width, height: settled[i].value.height, role: x.role }));
@@ -494,7 +531,7 @@ export async function processImage({
       throw encodeError(`the placeholder for ${input}`, cause);
     }
     lqip = `data:image/${transparent ? 'webp' : 'jpeg'};base64,${lqipBuf.toString('base64')}`;
-    writeFileSync(lqipPath, lqip, 'utf8');
+    writeOutput(lqipPath, lqip);
 
     manifest = {
       widths: produce,
@@ -505,16 +542,12 @@ export async function processImage({
       source: { format: meta.format, width: srcW, height: srcH, transparent },
       images,
     };
-    writeFileSync(
-      cachePath,
-      `${JSON.stringify({ pipeline: PIPELINE_VERSION, key, source: sourceRel, manifest }, null, 2)}\n`,
-      'utf8',
-    );
+    writeFileAtomic(cachePath, `${JSON.stringify({ pipeline: PIPELINE_VERSION, key, source: sourceRel, manifest }, null, 2)}\n`);
   } catch (err) {
-    // A failed run leaves no manifest, so remove every file it may have written.
-    for (const f of [...plan.map((x) => x.file), lqipFile, `${name}.cache`]) {
+    // Never delete an earlier export or a link supplied by the caller.
+    for (const path of created) {
       try {
-        rmSync(join(outDir, f), { force: true });
+        rmSync(path, { force: true });
       } catch {
         // best effort: report the original failure, not a cleanup error
       }
@@ -808,11 +841,12 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
   }
 
   const names = opts.name !== undefined ? new Map([[opts.files[0], opts.name]]) : assignNames(opts.files, opts.outDir);
+  const batch = batchPaths(opts.files);
   const report = [];
   let failed = 0;
   for (const file of opts.files) {
     try {
-      const result = await processImage({
+      const result = await processOne({
         input: file,
         outDir: opts.outDir,
         widths: opts.widths,
@@ -820,7 +854,7 @@ export async function runCli(argv = process.argv.slice(2), { stdout = process.st
         fallback: opts.fallback,
         lqipWidth: opts.lqipWidth,
         name: names.get(file),
-      });
+      }, batch);
       const snippet = buildPictureSnippet({
         ...result,
         alt: opts.alt ?? '',

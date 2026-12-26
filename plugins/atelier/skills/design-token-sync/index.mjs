@@ -9,12 +9,11 @@
  * CLI:
  *   node index.mjs [projectRoot] [--root <dir>] [--out <dir>] [--targets css,tailwind,dts,figma,tailwind4] [--check]
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { isMain } from '../../lib/cli.mjs';
-import { readTextFile } from '../../lib/io.mjs';
+import { readTextFile, resolveOutPath, writeFileAtomic } from '../../lib/io.mjs';
 import { PreflightError, formatError } from '../../lib/preflight.mjs';
 import { emitCss } from './emitters/css.mjs';
 import { emitDts } from './emitters/dts.mjs';
@@ -77,7 +76,7 @@ async function loadBrandMemory() {
 /**
  * Load brand.json and render the requested token files in memory. Takes the
  * syncTokens options of the same names and writes nothing.
- * @returns {Promise<{ cfg: object, outPath: string, files: { path: string, content: string }[] }>}
+ * @returns {Promise<{ cfg: object, root: string, files: { path: string, content: string }[] }>}
  */
 async function renderTokens({ projectRoot = process.cwd(), outDir = 'dist/tokens', targets }) {
   const wanted = parseTargets(targets);
@@ -89,7 +88,7 @@ async function renderTokens({ projectRoot = process.cwd(), outDir = 'dist/tokens
   const files = ARTIFACTS
     .filter((a) => wanted.has(a.target))
     .map((a) => ({ path: join(outPath, a.name), content: a.emit(cfg) }));
-  return { cfg, outPath, files };
+  return { cfg, root, files };
 }
 
 /**
@@ -120,13 +119,13 @@ export async function syncTokens({ projectRoot, outDir, targets, onWarning } = {
     throw new TypeError('onWarning must be a function (message) => void');
   }
   const warn = onWarning ?? ((message) => process.stderr.write(`atelier: warning: ${message}\n`));
-  const { cfg, outPath, files } = await renderTokens({ projectRoot, outDir, targets });
+  const { cfg, root, files } = await renderTokens({ projectRoot, outDir, targets });
   for (const [key, value] of easingEntries(cfg).skipped) {
     warn(`motion.easing.${key} is left out: ${JSON.stringify(value)} is not a CSS easing keyword such as ease-out, or cubic-bezier(), steps() or linear() with plain arguments.`);
   }
 
-  mkdirSync(outPath, { recursive: true });
-  for (const { path, content } of files) writeFileSync(path, content, 'utf8');
+  for (const { path } of files) resolveOutPath(path, root); // all of them first, so a refusal leaves no partial set
+  for (const { path, content } of files) writeFileAtomic(path, content, root);
   return files.map((f) => f.path);
 }
 

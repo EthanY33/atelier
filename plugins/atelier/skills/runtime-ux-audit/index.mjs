@@ -6,11 +6,11 @@
  * Playwright. --dynamic adds a Chromium pass (INP estimate, bfcache, dialog
  * focus, tap targets, reflow, text spacing, keyboard focus, reduced motion).
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { baselineLine, openBaseline } from '../../lib/baseline.mjs';
 import { isMain } from '../../lib/cli.mjs';
+import { resolveOutPath, writeFileAtomic } from '../../lib/io.mjs';
 import { formatError, PreflightError } from '../../lib/preflight.mjs';
 import { collect, normalizeText } from './lib/collect.mjs';
 import { buildContext } from './lib/context.mjs';
@@ -85,6 +85,18 @@ async function runDynamic(options, collected, budgets) {
   }
 }
 
+/** Where the two report files go, or nulls when nothing is written. Refuses a path before the page loads. */
+function reportPaths({ write, cwd, outDir }) {
+  if (!write) return [null, null];
+  const paths = ['ux-report.md', 'ux-raw.json'].map((name) => resolve(cwd, outDir, name));
+  try {
+    for (const path of paths) resolveOutPath(path, cwd);
+  } catch (err) {
+    throw fromPreflight(err);
+  }
+  return paths;
+}
+
 function readBaseline(options) {
   try {
     return openBaseline('ux', options);
@@ -106,6 +118,7 @@ function readBaseline(options) {
  */
 export async function auditRuntimeUx(opts) {
   const options = normalizeOptions(opts);
+  const [reportPath, rawPath] = reportPaths(options);
   const baseline = readBaseline(options);
   const brand = loadBrand(options.brand, { cwd: options.cwd });
   const budgets = resolveBudgets(brand);
@@ -166,15 +179,9 @@ export async function auditRuntimeUx(opts) {
   const raw = buildRaw(result);
   const markdown = buildMarkdownReport(result);
 
-  let reportPath = null;
-  let rawPath = null;
   if (options.write) {
-    const outDir = resolve(options.cwd, options.outDir);
-    mkdirSync(outDir, { recursive: true });
-    reportPath = join(outDir, 'ux-report.md');
-    rawPath = join(outDir, 'ux-raw.json');
-    writeFileSync(reportPath, markdown, 'utf8');
-    writeFileSync(rawPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+    writeFileAtomic(reportPath, markdown, options.cwd);
+    writeFileAtomic(rawPath, `${JSON.stringify(raw, null, 2)}\n`, options.cwd);
   }
   if (options.updateBaseline) baseline.save();
 

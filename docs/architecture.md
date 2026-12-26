@@ -61,7 +61,7 @@ Claude Code installs a marketplace plugin by copying `plugins/atelier/` into `~/
 |---|---|
 | `preflight.mjs` | Find binaries on `PATH` without a shell, launch Chromium with an actionable error when it is missing, resolve `ffmpeg`, format errors for the CLI |
 | `cli.mjs` | `isMain()` that holds through symlinks, Windows junctions and `node -e` |
-| `io.mjs` | Read text and JSON written by Windows tools (UTF-8 BOM, UTF-16) and name the file in every error |
+| `io.mjs` | Read text and JSON with Windows byte order marks, check output paths and replace ordinary files by rename |
 | `doctor.mjs` | The checks behind `atelier doctor` and `/atelier-doctor` |
 | `gate.mjs` | Decide which findings fail an audit, for both audits and the GitHub Action |
 | `baseline.mjs` | Keep the findings a site already has in a file and tell which ones are new, for both audits and the GitHub Action |
@@ -80,7 +80,7 @@ All CLIs share one convention so they compose in scripts and CI:
 
 - No process is ever spawned through a shell; binaries are resolved on `PATH` and invoked directly.
 - Values from `brand.json` or page content are escaped for the context they land in: HTML text and attributes, CSS, inline scripts, JavaScript string literals, Markdown.
-- Skills write only inside the output directory they are given. The one exception is an audit with `--update-baseline`, which also writes its baseline file. The demo refuses to touch the working directory, its parents, the home directory, or the plugin itself.
+- An output path inside the project must resolve there, even through a symbolic link or Windows junction. The caller can give an explicit destination elsewhere. Each skill checks its planned files before writing, including the baseline for `--update-baseline`. The helpers stage ordinary files beside the destination and replace each by rename. The demo refuses to touch the working directory, its parents, the home directory, or the plugin itself.
 - `runtime-ux-audit`'s static pass never executes page JavaScript and fetches only same-origin subresources, with size and time caps.
 - No telemetry and no network access beyond the pages you ask atelier to audit or record.
 

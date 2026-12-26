@@ -516,6 +516,23 @@ describe('responsive-image-pipeline', { timeout: 30_000 }, () => {
     expect(readdirSync(outDir)).toEqual([]);
   });
 
+  it('removes only new files and invalidates the old cache after a failed regeneration', async () => {
+    const tmp = scratch();
+    const input = join(tmp, 'strip.png');
+    await solid(input, { width: 20, height: 20000, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.5 } });
+    const outDir = join(tmp, 'out');
+    const options = { input, outDir, widths: [10], formats: ['png'], lqipWidth: 8 };
+    const previous = await processImage(options);
+    const placeholder = readFileSync(previous.lqipPath);
+    // Both PNGs finish before the new WebP placeholder exceeds the height limit.
+    await expect(processImage({ ...options, widths: [10, 20], lqipWidth: 20 })).rejects.toThrow(/Cannot write the placeholder/);
+    expect(existsSync(join(outDir, 'strip-20.png'))).toBe(false);
+    expect((await meta(previous.variants[0])).width).toBe(10);
+    expect(readFileSync(previous.lqipPath)).toEqual(placeholder);
+    expect((await processImage(options)).cached).toBe(false);
+    expect((await processImage(options)).cached).toBe(true);
+  });
+
   it('never overwrites the source image with an output', async () => {
     const tmp = scratch();
     const input = join(tmp, 'x-40.webp');

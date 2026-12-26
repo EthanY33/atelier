@@ -3,14 +3,14 @@
  * .atelier/brand.json. The JSON API is synchronous. The CLI (runCli) is what
  * `atelier brand ...` runs.
  */
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import Ajv from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { isMain } from '../../lib/cli.mjs';
-import { readJsonFile } from '../../lib/io.mjs';
+import { readJsonFile, writeFileAtomic } from '../../lib/io.mjs';
 import { formatError } from '../../lib/preflight.mjs';
 
 // ---------------------------------------------------------------------------
@@ -216,10 +216,10 @@ export function saveBrand(projectRoot, cfg) {
   if (!valid) throw brandError('BRAND_INVALID', `invalid brand config: ${errors.join('; ')}`, { errors });
   const filePath = brandFilePath(projectRoot);
   try {
-    mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+    writeFileAtomic(filePath, JSON.stringify(cfg, null, 2) + '\n', projectRoot);
   } catch (err) {
-    throw brandError('BRAND_UNWRITABLE', `cannot write brand.json at ${filePath}: ${err.message}`, { cause: err });
+    const message = err.code === 'OUTPUT_OUTSIDE_ROOT' ? err.message : `cannot write brand.json at ${filePath}: ${err.message}`;
+    throw brandError('BRAND_UNWRITABLE', message, { cause: err });
   }
 }
 

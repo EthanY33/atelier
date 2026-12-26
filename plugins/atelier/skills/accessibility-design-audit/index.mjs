@@ -4,7 +4,7 @@
  * runs axe, and writes a markdown report grouped by impact plus the raw axe
  * result.
  */
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { DEFAULT_BASELINE, baselineLine, baselinedText, fixedSection, openBaseline, withoutPositions } from '../../lib/baseline.mjs';
 import { isMain } from '../../lib/cli.mjs';
 import { DEFAULT_FAIL_ON, FAIL_ON_LEVELS, describeFailOn, passes } from '../../lib/gate.mjs';
+import { resolveOutPath, writeFileAtomic } from '../../lib/io.mjs';
 import { PreflightError, formatError, launchChromium } from '../../lib/preflight.mjs';
 import { localFileScope, restrictLocalFiles } from '../html-to-video/local-files.mjs';
 import { MANUAL_CRITERIA, WCAG_TAGS, wcagVersionOf } from './wcag.mjs';
@@ -538,6 +539,9 @@ export async function auditPage(opts = {}) {
   const timeoutMs = positiveMs(opts.timeoutMs, DEFAULTS.timeoutMs, 'timeoutMs');
   const settleTimeoutMs = positiveMs(opts.settleTimeoutMs, DEFAULTS.settleTimeoutMs, 'settleTimeoutMs');
   const analyzeTimeoutMs = positiveMs(opts.analyzeTimeoutMs, DEFAULTS.analyzeTimeoutMs, 'analyzeTimeoutMs');
+  const reportPath = join(outDir, 'a11y-report.md');
+  const rawPath = join(outDir, 'a11y-raw.json');
+  for (const file of [reportPath, rawPath]) resolveOutPath(file); // refuse a path before the browser starts
   const target = resolveTarget(url);
   const fileScope = resolveFileScope(target, root ?? undefined);
   const tags = wcagVersion == null ? normalizeTags(opts.tags) : [...WCAG_TAGS[wcagVersion]];
@@ -601,11 +605,8 @@ export async function auditPage(opts = {}) {
   });
   if (fixed.length > 0) markdown += `\n${fixedSection(fixed, mdCodeSpan)}`;
 
-  mkdirSync(outDir, { recursive: true });
-  const reportPath = join(outDir, 'a11y-report.md');
-  const rawPath = join(outDir, 'a11y-raw.json');
-  writeFileSync(reportPath, markdown, 'utf8');
-  writeFileSync(rawPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+  writeFileAtomic(reportPath, markdown);
+  writeFileAtomic(rawPath, `${JSON.stringify(result, null, 2)}\n`);
   if (baseline?.update) baseline.save();
   const pass = passes(violations.all.map((v) => v.impact), failOn);
   return {

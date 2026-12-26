@@ -37,6 +37,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { ensureFfmpeg, formatError, launchChromium, PreflightError } from '../../lib/preflight.mjs';
 import { isMain } from '../../lib/cli.mjs';
+import { copyFileAtomic, resolveOutPath } from '../../lib/io.mjs';
 import { takeScreenshot } from '../../lib/screenshot.mjs';
 import { localFileScope, restrictLocalFiles } from './local-files.mjs';
 
@@ -396,7 +397,7 @@ function containerArgs(format) {
  * The frame pattern is relative (cwd = frameDir) so a '%' in the temp path is
  * inert.
  */
-async function encodeFrames(ffmpegPath, { format, crf, fps, outWidth, outHeight, signal }, frameDir, padWidth) {
+async function encodeFrames(ffmpegPath, { format, crf, fps, outWidth, outHeight, audioSource, signal }, frameDir, padWidth) {
   const video = join(frameDir, `video.${format}`);
   const frames = ['-framerate', String(fps), '-start_number', '0', '-i', `frame-%0${padWidth}d.png`];
   const resize = `scale=${outWidth}:${outHeight}:flags=lanczos`;
@@ -410,17 +411,21 @@ async function encodeFrames(ffmpegPath, { format, crf, fps, outWidth, outHeight,
     await runFfmpeg(ffmpegPath, [...frames, '-vf', `${resize},palettegen`, '-frames:v', '1', '-update', '1', palette], signal, frameDir);
     filters = ['-i', palette, '-filter_complex', `[0:v]${resize}[v];[v][1:v]paletteuse`];
   }
-  await runFfmpeg(ffmpegPath, [...frames, ...filters, ...videoCodecArgs(format, crf), ...containerArgs(format), video], signal, frameDir);
+  // With B-frames a later picture can arrive before earlier ones. When we
+  // copy that stream with -shortest, ffmpeg can then drop the earlier ones
+  // at the audio cutoff. Keep MP4 packets in display order for that pass.
+  const order = format === 'mp4' && audioSource ? ['-bf', '0'] : [];
+  await runFfmpeg(ffmpegPath, [...frames, ...filters, ...videoCodecArgs(format, crf), ...order, ...containerArgs(format), video], signal, frameDir);
   return video;
 }
 
 /** Move a finished file into place; falls back to copy across devices. */
 function moveInto(src, dest) {
   try {
-    renameSync(src, dest);
+    renameSync(src, resolveOutPath(dest));
   } catch (err) {
     if (err.code !== 'EXDEV') throw err;
-    copyFileSync(src, dest);
+    copyFileAtomic(src, dest);
   }
 }
 
@@ -740,6 +745,8 @@ export async function recordHtml(opts) {
   const o = normalizeOptions(opts);
   o.signal?.throwIfAborted();
   // Fail before launching a browser or capturing anything.
+  resolveOutPath(o.outPath);
+  if (o.poster) resolveOutPath(posterPathFor(o.outPath));
   const ffmpegPath = ensureFfmpeg();
   if (o.format === 'webp') checkWebpEncoder(await runFfmpeg(ffmpegPath, ['-encoders'], o.signal));
   mkdirSync(dirname(o.absOut), { recursive: true });

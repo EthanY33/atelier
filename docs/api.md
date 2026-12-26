@@ -44,6 +44,10 @@ Importing a skill never starts its CLI, including under `node -e`.
 
 **Paths.** Relative paths resolve against `process.cwd()` unless an option says otherwise.
 
+**Output files.** A path inside the project must still be inside it after symbolic links and Windows junctions are followed. A broken link or one leading outside stops the command with exit 2. To write elsewhere, pass the destination directly. The project is the working directory for most skills, the project root for brand and tokens, and `cwd` for the runtime UX audit. This check also applies to baseline updates and video posters.
+
+Each ordinary file is replaced by a rename after the new content is complete. A failed replacement leaves the previous file intact. If the destination is locked, close the program holding it and retry. Other hard links keep their original content. A run that writes several files can finish some before another fails.
+
 **Errors.** Errors a caller may want to handle carry a string `code` ([index](#error-codes)). A missing prerequisite is a `PreflightError` whose `fix` is the command that repairs it. An option of the wrong type is a `TypeError`, usually without a code.
 
 **CLIs.** Every skill runs as `atelier <alias> ...` or `node <plugin>/skills/<name>/index.mjs ...`. `-h` or `--help` prints usage to stdout and exits 0. A usage error prints the message and the usage to stderr. A runtime failure prints `atelier: <message>` to stderr, plus `  Fix: <command>` when there is a known fix. Each skill also exports its CLI as a function that returns the exit code and never calls `process.exit`.
@@ -242,7 +246,7 @@ Exit codes: 0 cards written; 2 usage or runtime error.
 
   `Result` is `{ cached, variants, lqip, basename, widths, skippedWidths, formats, fallback, fallbackFormat, lqipPath, source: { path, format, width, height, transparent }, images: [{ path, format, width, height }] }`. `variants` lists the `<source>` files only; `lqip` is a data URL; `fallback` and `fallbackFormat` are `null` when there is no fallback file.
 
-  Throws a `TypeError` for an invalid option, an `Error` for an unreadable input, a variant larger than the format allows (AVIF 16384 px, WebP 16383 px; the message names the largest width that fits) or an output name that belongs to another source, and `SHARP_MISSING` when sharp cannot load. Files written for a failed input are removed.
+  Throws a `TypeError` for an invalid option, an `Error` for an unreadable input, an oversized variant or a name that would overwrite the source or another image's files, and `SHARP_MISSING` when sharp cannot load. The size limit is 16384 px for AVIF and 16383 px for WebP. The error names the largest width that fits. A failed regeneration removes newly created files and invalidates the cache. Earlier exports and completed replacements stay on disk.
 - `buildPictureSnippet(opts): string`. A `<picture>` element. Pass the `processImage` result straight in (`{ ...result, alt }`) so the srcset and the size of the `<img>` match the files on disk.
 
   | Option | Default | Meaning |
@@ -449,7 +453,7 @@ Exit codes: 0 video written; 2 usage or runtime error.
 
   `Result` is `{ violations: { critical, serious, moderate, minor, all }, incomplete, metrics, summary, pass, raw, markdown, reportPath, rawPath }`. `raw` is the `ux-raw.json` object; `violations`, `incomplete`, `metrics` and `summary` are taken from it; `pass` is true when no violation is at the `failOn` level or worse, so by default when none is critical or serious; `markdown` is the `ux-report.md` text; the paths are `null` when `write` is `false`. With `baseline`, `violations` holds only new ones, `summary.baselined` is the number of findings left out, and the result also has `fixed`, the known findings that are gone, as `{ rule, selector, count }`. With `baseline` or `updateBaseline` it has `notChecked`, the number of known findings that the run [could not look for](#audit-baseline).
 
-  Throws a `UxAuditError` with one of these codes: `USAGE` (invalid option, bad URL or origin, document outside `root`), `INPUT_NOT_FOUND`, `SCHEME_NOT_ALLOWED`, `COLLECT_FAILED` (document fetch failed, refused redirect, document over the size cap, HTML nested more than 512 elements deep), `BRAND_INVALID` (`err.path` names the field), `BASELINE_INVALID`, `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING`, `DYNAMIC_FAILED`.
+  The possible `UxAuditError` codes are `USAGE` (invalid option, bad URL or origin, document outside `root`), `INPUT_NOT_FOUND`, `SCHEME_NOT_ALLOWED`, `COLLECT_FAILED` (document fetch failed, refused redirect, document over the size cap, HTML nested more than 512 elements deep), `BRAND_INVALID` (`err.path` names the field), `BASELINE_INVALID`, `OUTPUT_OUTSIDE_ROOT`, `PLAYWRIGHT_MISSING`, `CHROMIUM_MISSING` and `DYNAMIC_FAILED`.
 - `UxAuditError`. Subclass of the shared `PreflightError` with `code`, `hint` (the same string as `fix`) and, for `BRAND_INVALID`, `path`.
 - `RULES`. Frozen array of the rule objects. Covered fields: `id` (`atelier/runtime-ux/<name>`), `area`, `severity` (`critical`, `serious`, `moderate`, `minor`), `confidence` (`high`, `medium`, `low`), `methods`, `phase` (`static` or `dynamic`), `requires` (`['http']` when the rule needs an http(s) input), `description`, `helpUrl`. Rule `check` functions are internal. Minor releases may add rules.
 - `main(argv?: string[]): Promise<number>`. The CLI; it writes to `process.stdout` and `process.stderr`.
@@ -562,6 +566,9 @@ The pages are audited one after the other with the same inputs. One that fails o
 - `readJsonFile(path: string): any`. Reads and parses JSON; errors name the file.
 - `isNetworkPath(p: string): boolean`. True for `\\host\share`, `//host/share` and the `\\?\` and `\\.\` device namespaces, which Windows opens over SMB.
 - `resolveBrandPath(value: string, root: string, field: string): string`. Resolves a path written in brand.json inside `root`; throws for an absolute, drive, network or `../` path.
+- `resolveOutPath(path: string, base?: string): string`. Resolves links in a project output path and throws `OUTPUT_OUTSIDE_ROOT` for a broken link or one that leaves the project. Paths explicitly outside `base` pass through unchanged. The default base for all three output helpers is the working directory.
+- `writeFileAtomic(path: string, data: string | Buffer, base?: string): void`. Checks the destination, creates missing parent directories and replaces an ordinary file in one rename.
+- `copyFileAtomic(from: string, path: string, base?: string): void`. Does the same for a copy of an existing file, leaving the source in place.
 
 ### cli.mjs
 
@@ -640,6 +647,7 @@ Things to know:
 - Commit the file, and review a change to it like code: each added entry is a finding that the gate accepts. Findings of every severity go in. "Needs review" findings do not, and they never fail an audit.
 - When a known finding is fixed and a new one of the same rule appears in the same place, the count stays equal and the audit passes. When a place has known and new findings, the report can name a known one in place of the new one. Scripts whose names differ only in what looks like a hash, such as `widget-mainMenu.js` and `widget-section2.js`, are the same place.
 - A fixed finding that comes back is still known until `--update-baseline` has taken it out of the file.
+- A partial motion, interaction or dialog check can still report new findings. Its unseen findings count as unchecked and stay in the baseline until a complete check can verify them.
 - A finding in a stylesheet does not say which one. So while a same-origin stylesheet cannot be read, no known finding of a rule that reads CSS counts as fixed. A script that cannot be read only holds back the findings in it and in the modules it may import, and those of a few rules that look at several scripts together. What only `--dynamic` shows is judged by the page as Chromium loaded it, also when a script did not load. When you know that a finding which is not checked is gone, delete its entry from the file.
 - A known INP estimate or long script stays known when it gets slower.
 - An id or class that differs from build to build makes a known finding look new, and so does a script whose name is only a hash, as in Nuxt's `_nuxt/` and SvelteKit's `chunks/` folders. The audit then fails; it does not pass by mistake.
@@ -653,6 +661,7 @@ Things to know:
 | `BASELINE_INVALID` | accessibility-design-audit; runtime-ux-audit (`UxAuditError`) | The [baseline](#audit-baseline) file is missing, malformed, or written by a newer version |
 | `BRAND_UNREADABLE` | brand-memory | The path cannot be read (a directory, no permission) |
 | `BRAND_UNWRITABLE` | brand-memory | brand.json cannot be written |
+| `OUTPUT_OUTSIDE_ROOT` | Output helpers and skills | A link in a project output path is broken or leads outside the project. The CLI exits 2. Brand wraps this error in `BRAND_UNWRITABLE`. |
 | `BRAND_EXISTS` | brand-memory `initBrand` | The file exists and `overwrite` is `false` |
 | `DEPS_MISSING` | design-token-sync | A plugin module is missing; reinstall the plugin |
 | `SHARP_MISSING` | responsive-image-pipeline, brand-asset-pipeline | sharp cannot load |

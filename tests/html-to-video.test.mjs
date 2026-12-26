@@ -663,6 +663,28 @@ describe.skipIf(!hasFfmpeg)('recordHtml', () => {
     expect(audio).toBeUndefined();
   });
 
+  it('leaves the old video as it was when ffmpeg fails', async () => {
+    const page = writeHtml('page.html', SIMPLE_HTML);
+    const outPath = join(tmp, 'clip.mp4');
+    writeFileSync(outPath, 'old video');
+    // Windows only starts real programs, so there it fails to run.
+    const fake = touch(join(tmp, 'bin', isWin ? 'ffmpeg.exe' : 'ffmpeg'), '#!/bin/sh\nexit 1\n');
+    const savedPath = process.env.PATH;
+    let err;
+    const leaked = await withPrivateTemp(async () => {
+      process.env.PATH = dirname(fake);
+      try {
+        err = await recordHtml({ url: page, duration: 0.2, width: 64, height: 64, fps: 10, outPath, browser }).catch((e) => e);
+      } finally {
+        process.env.PATH = savedPath;
+      }
+    });
+    expect(err).toBeInstanceOf(Error);
+    expect(leaked).toEqual([]);
+    expect(readFileSync(outPath, 'utf8')).toBe('old video');
+    expect(readdirSync(tmp).sort()).toEqual(['bin', 'clip.mp4', 'page.html', 'private-temp']);
+  });
+
   it('frame N shows the page at N / fps seconds (CSS, timers, rAF, transitions, SMIL)', async () => {
     const page = writeHtml('timing.html', TIMING_HTML);
     const outPath = join(tmp, 'timing.mp4');
@@ -1101,10 +1123,24 @@ setTimeout(() => { document.body.style.background = 'rgb(${colors[1]})'; }, 50);
         audioSource: (wavPath) => { received = wavPath; writeSilenceWav(wavPath, 0.5); },
       });
       const { video, audio } = probe(outPath);
-      expect(video).toBeDefined();
+      expect(Number(video.nb_read_frames)).toBe(5);
       expect(audio.codec_name).toBe(codec);
       expect(received.endsWith('.wav')).toBe(true);
       expect(existsSync(received)).toBe(false);
+    }
+  });
+
+  it.skipIf(!hasProbe)('keeps every MP4 frame up to the end of the shorter stream', async () => {
+    const url = writeHtml('still.html', RED_HTML);
+    for (const [seconds, count] of [[0.2, 2], [0.5, 5], [1, 5]]) {
+      const outPath = join(tmp, `audio-${seconds}.mp4`);
+      await recordHtml({
+        url, duration: 0.5, width: 162, height: 90, fps: 10, outPath, browser,
+        audioSource: (wav) => writeSilenceWav(wav, seconds),
+      });
+      const { video, audio } = probe(outPath);
+      expect(audio.codec_name).toBe('aac');
+      expect(Number(video.nb_read_frames), `${seconds}s of audio`).toBe(count);
     }
   });
 

@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { openBaseline } from '../lib/baseline.mjs';
 import { isMain } from '../lib/cli.mjs';
 import { DEFAULT_FAIL_ON, failingSeverities } from '../lib/gate.mjs';
-import { readJsonFile, readTextFile } from '../lib/io.mjs';
+import { readJsonFile, readTextFile, resolveOutPath } from '../lib/io.mjs';
 import { formatError } from '../lib/preflight.mjs';
 import { formatTarget, groupByImpact, mdCodeSpan, newViolations } from '../skills/accessibility-design-audit/index.mjs';
 import { isInside, safeRealpath } from '../skills/runtime-ux-audit/lib/url.mjs';
@@ -82,22 +82,24 @@ const AUDITS = [
  * run wrote nothing, so whatever is in its folder is from an earlier run and
  * stays unread.
  * @param {string} line - the line about the page in the standard input
- * @param {{ out: string, baseline?: string }} inputs - the report folder, and the baseline the audits were given
+ * @param {{ out: string, baseline?: string, workspace?: string }} inputs - the report folder, baseline and workspace
  * @returns {Array<{ id: string, name: string, folder: string, page: string, reportPath: string, failed?: boolean,
  *   counts?: { critical: number, serious: number, moderate: number, minor: number, total: number },
  *   findings?: Array<{ rule: string, severity: string, help: string, helpUrl: string, instances: number, selector: string, location?: string }>,
  *   report?: string }>}
  */
-export function readAudits(line, { out, baseline }) {
+export function readAudits(line, { out, baseline, workspace }) {
   const [folder, a11y, ux, page] = line.split('\t');
   const codes = { a11y, ux };
   return AUDITS.filter(({ id }) => codes[id]).map(({ id, name, count, findings }) => {
     const audit = { id, name, folder, page, reportPath: join(out, folder, id, `${id}-report.md`) };
     if (codes[id] !== '0' && codes[id] !== '1') return audit;
-    const raw = readJsonFile(join(out, folder, id, `${id}-raw.json`));
+    // Recheck both files before they become public job output.
+    const report = resolveOutPath(audit.reportPath, workspace);
+    const raw = readJsonFile(resolveOutPath(join(out, folder, id, `${id}-raw.json`), workspace));
     // ux-raw.json holds only what counts, but a11y-raw.json also what the baseline accepts.
     if (id === 'a11y' && baseline) raw.violations = newViolations(raw.violations, openBaseline(id, { url: page, baseline }));
-    return { ...audit, failed: codes[id] === '1', counts: count(raw), findings: findings(raw), report: readTextFile(audit.reportPath) };
+    return { ...audit, failed: codes[id] === '1', counts: count(raw), findings: findings(raw), report: readTextFile(report) };
   });
 }
 

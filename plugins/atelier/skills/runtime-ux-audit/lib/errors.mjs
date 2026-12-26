@@ -13,6 +13,7 @@ export const ERROR_CODES = Object.freeze([
   'COLLECT_FAILED',
   'BRAND_INVALID',
   'BASELINE_INVALID',
+  'OUTPUT_OUTSIDE_ROOT',
   'PLAYWRIGHT_MISSING',
   'CHROMIUM_MISSING',
   'DYNAMIC_FAILED',
@@ -37,8 +38,8 @@ export class UxAuditError extends PreflightError {
 
 /**
  * Map a shared PreflightError (CHROMIUM_MISSING, PLAYWRIGHT_MISSING,
- * BASELINE_INVALID) to a UxAuditError with the same code and fix. Other errors
- * pass through.
+ * BASELINE_INVALID, OUTPUT_OUTSIDE_ROOT) to a UxAuditError with the same code
+ * and fix. Other errors pass through.
  * @param {unknown} err
  * @returns {unknown}
  */
@@ -53,6 +54,8 @@ export function fromPreflight(err) {
       : err.fix;
     return new UxAuditError(err.code, message, { hint, cause: err });
   }
-  if (err instanceof PreflightError && err.code === 'BASELINE_INVALID') return new UxAuditError(err.code, err.message, { hint: err.fix, cause: err });
+  if (err instanceof PreflightError && ['BASELINE_INVALID', 'OUTPUT_OUTSIDE_ROOT'].includes(err.code)) {
+    return new UxAuditError(err.code, err.message, { hint: err.fix, cause: err });
+  }
   return err;
 }

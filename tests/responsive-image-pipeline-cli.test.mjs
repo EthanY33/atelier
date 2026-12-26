@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -152,6 +152,94 @@ describe('responsive-image-pipeline CLI', { timeout: 60_000 }, () => {
     expect(plain.code, plain.stderr).toBe(0);
     expect(plain.stdout).toContain('<img src="a-150.png" alt="x" loading="lazy" decoding="async">');
     expect(plain.stdout).not.toMatch(/ (width|height)=/);
+  });
+
+  it('checks cached files before accepting a hit or reading through a link outside the project', async () => {
+    const tmp = scratch();
+    const cwd = join(tmp, 'project');
+    const outside = join(tmp, 'elsewhere');
+    mkdirSync(outside);
+    await image(join(cwd, 'photo.png'));
+    const run = () => spawnSync(process.execPath, [skillEntry, 'photo.png', '--out', 'out', '-w', '100', '--formats', 'webp', '--json'], { cwd, encoding: 'utf8' });
+    expect(run().status).toBe(0);
+    for (const file of ['photo.cache', 'photo-lqip.txt', 'photo-100.webp', 'photo-100.png']) {
+      const path = join(cwd, 'out', file);
+      renameSync(path, path + '.saved');
+      symlinkSync(outside, path, 'junction');
+      const result = run();
+      expect(result.status, file).toBe(2);
+      expect(result.stderr).toContain(file);
+      expect(result.stderr).toContain('elsewhere');
+      unlinkSync(path);
+      renameSync(path + '.saved', path);
+    }
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
+  it('refuses links back to the source and keeps links to other project files', async ({ skip }) => {
+    const cwd = scratch();
+    const input = join(cwd, 'photo.png');
+    await image(input);
+    const before = readFileSync(input);
+    const run = (width) => spawnSync(process.execPath, [skillEntry, 'photo.png', '--out', 'out', '-w', width, '--formats', 'webp', '--json'], { cwd, encoding: 'utf8' });
+    expect(run('100').status).toBe(0);
+    for (const file of ['photo.cache', 'photo-lqip.txt', 'photo-100.webp', 'photo-100.png']) {
+      const path = join(cwd, 'out', file);
+      renameSync(path, path + '.saved');
+      try {
+        symlinkSync(input, path, 'file');
+      } catch (err) {
+        if (err.code === 'EPERM') skip();
+        throw err;
+      }
+      for (const width of ['100', '50,100']) {
+        const result = run(width);
+        expect(result.status, file).toBe(2);
+        expect(result.stderr).toContain('overwrite the source');
+        expect(readFileSync(input)).toEqual(before);
+      }
+      unlinkSync(path);
+      symlinkSync(path + '.saved', path, 'file');
+    }
+    expect(run('50,100').status).toBe(0);
+    expect(lstatSync(join(cwd, 'out', 'photo.cache')).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(run('50,100').stdout)[0].cached).toBe(true);
+  });
+
+  it('protects the other source images in a batch even before they are read', async () => {
+    const cwd = scratch();
+    const first = join(cwd, 'photo.png');
+    const second = join(cwd, 'photo-100.png');
+    await image(first);
+    await image(second, { background: '#cc6633' });
+    const before = readFileSync(second);
+    const r = await cli(first, second, '--out', cwd, '-w', '100', '--formats', 'webp', '--json');
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('overwrite the source');
+    expect(readFileSync(second)).toEqual(before);
+    expect(existsSync(join(cwd, 'photo-100.webp'))).toBe(false);
+    expect(JSON.parse(r.stdout).map((item) => item.ok)).toEqual([false, true]);
+  });
+
+  it('refuses two outputs that resolve to the same file before regenerating', async ({ skip }) => {
+    const cwd = scratch();
+    const input = join(cwd, 'photo.png');
+    const out = join(cwd, 'out');
+    const variant = join(out, 'photo-100.webp');
+    await image(input);
+    await image(variant, { format: 'webp' });
+    const before = readFileSync(variant);
+    try {
+      symlinkSync(variant, join(out, 'photo.cache'), 'file');
+    } catch (err) {
+      if (err.code === 'EPERM') skip();
+      throw err;
+    }
+    const r = await cli(input, '--out', out, '-w', '100', '--formats', 'webp', '--json');
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('same file');
+    expect(readFileSync(variant)).toEqual(before);
+    expect(readdirSync(out).sort()).toEqual(['photo-100.webp', 'photo.cache']);
   });
 
   it('keeps going after a failed input and exits 2', async () => {

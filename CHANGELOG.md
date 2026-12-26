@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Behaviour change.** All eight skills refuse broken output links and links that lead out of the project. The command exits 2 and names the path. Pass the real destination directly to write elsewhere. The GitHub Action also checks the reports before adding them to the job summary.
 - Repository tooling only, nothing ships: the workflows pin every third-party GitHub Action to a commit and `npm run check:versions` fails on one that is not. The weekly audit now also covers the root dev dependencies, and its outdated report no longer lists every plugin pin as MISSING.
 
 ### Added
@@ -32,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GitHub Action: a new optional `wcag` input, forwarded as `--wcag` to the accessibility audit.
 - runtime-ux-audit: two rules under `--dynamic`. `reflow-horizontal-scroll-at-320` (serious) names what makes a page scroll sideways when it is laid out 320 CSS px wide (WCAG 1.4.10), and `text-spacing-clips-content` (moderate) names the boxes that cut text off once a reader raises the text spacing to the WCAG 1.4.12 values. The first one is serious, so a `--dynamic` run that passed before can now exit 1. Without `--dynamic` both are only listed as skipped.
 - runtime-ux-audit: two rules for keyboard focus under `--dynamic`, which now also presses Tab through the page and back; on a page with many controls that takes a few seconds. `focus-obscured-by-fixed-element` (serious) names the controls that a fixed or sticky header, banner or bar hides while they have focus (WCAG 2.4.11), and `no-visible-focus-indicator` (moderate) names the controls that do not show that they have it (WCAG 2.4.7). The page is loaded as on a first visit, without cookies or storage, so a cookie bar counts. The first one is serious, so a `--dynamic` run that passed before can now exit 1. Without `--dynamic` both are only listed as skipped. The accessibility report points to this for WCAG 2.4.11, which axe has no rule for.
-- runtime-ux-audit: a rule for reduced motion under `--dynamic`, which now also loads the page with `prefers-reduced-motion: reduce` and scrolls down it; that can take a few seconds. `motion-persists-under-reduced-motion` (moderate) names what a CSS animation, a CSS transition or `element.animate()` still moves then. The static rules only look for an override in the CSS of panels and view transitions; this one measures the whole page, so an override that has no effect is found too. It never changes the exit code. Without `--dynamic` it is only listed as skipped.
+- Under `--dynamic`, the runtime UX audit loads the page with `prefers-reduced-motion: reduce` and scrolls through it. The new `motion-persists-under-reduced-motion` rule reports elements that CSS animations, transitions or `element.animate()` still move. This moderate finding can fail a run with `--fail-on moderate` or `--fail-on minor`. The default threshold is serious. Without `--dynamic` the rule is listed as skipped.
 
 ### Changed
 
@@ -43,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Ordinary files are replaced only after the new content is complete. A locked file can now cause a write error. Other hard links to the old file keep their contents. Image exports check for links to the source and preserve existing files during cleanup.
+- MP4 recordings with audio keep all frames up to the end of the shorter stream. Previously the last few frames could disappear.
+- Updating a baseline after a partial motion, interaction or dialog check keeps findings the browser could not verify.
 - runtime-ux-audit: `--timeout` now also raises the time all requests share, which was fixed at 30 seconds. `--timeout 60000` on a page that answers after 35 seconds used to stop at 30 and ask you to raise `--timeout`. All requests together now get 30 seconds, or three times `--timeout` if that is longer, so the default does not change.
 - runtime-ux-audit now says when it could not read one of the page's own stylesheets or scripts, for example because of a 404, a timeout, the 64 file cap, a file outside `--root` or a syntax error. It prints one warning with the counts on stderr and adds a `Not read:` line under `Pass:` in `ux-report.md`. Before, only the Coverage section at the end listed such a file, and the audit could pass without a warning. Exit codes, stdout and `ux-raw.json` do not change.
 - GitHub Action: a message in the log that quotes a file, for example an invalid brand.json, can no longer act as a workflow command such as `::error::`.

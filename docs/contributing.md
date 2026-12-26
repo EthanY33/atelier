@@ -83,6 +83,7 @@ plugins/atelier/skills/<name>/
 - `launchChromium()` from `preflight.mjs` instead of `chromium.launch()`: a missing browser becomes a `PreflightError` with the exact install command.
 - `findOnPath()` or `ensureFfmpeg()` to resolve a binary, then `spawn(path, args, { shell: false })`. Never use a shell.
 - `readJsonFile()` and `readTextFile()` from `io.mjs` for user files, so Windows byte order marks and UTF-16 work and errors name the file.
+- Check every output with `resolveOutPath()` before starting a batch. Use `writeFileAtomic()` or `copyFileAtomic()` from `io.mjs` to replace individual files. For sharp, encode to a buffer first.
 - `formatError()` for CLI error output, and `PreflightError` with a `code` and `fix` for a missing prerequisite. Load heavy dependencies lazily so `--help` works on a broken install.
 - brand-memory's `loadBrand()` to read brand.json. Never parse it yourself and never write it.
 
